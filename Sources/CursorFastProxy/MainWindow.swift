@@ -1,0 +1,392 @@
+import AppKit
+import CursorFastProxyCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MainWindow: View {
+    @StateObject private var model = AppModel()
+
+    @State private var importing = false
+    @State private var link = ""
+    @State private var removing = Set<Harness>()
+    @State private var choosing = false
+    @State private var targets = Set<Harness>()
+
+    private static let notes = AppResources.url(forResource: "CHANGELOG", withExtension: "md")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "CHANGELOG.md"
+
+    var body: some View {
+        ZStack {
+            PixelTheme.paper.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("FastProxy").foregroundStyle(PixelTheme.text) + Text("AI").foregroundStyle(PixelTheme.green)
+                    Spacer()
+                    Text("v\(AppVersion.current)").font(.custom("Silkscreen", size: 16))
+                        .padding(8).background(PixelTheme.field).foregroundStyle(PixelTheme.green)
+                }
+                .font(PixelTheme.title(24))
+                HStack(spacing: 4) {
+                    ForEach([PixelTheme.green, PixelTheme.sky, PixelTheme.orange, PixelTheme.red], id: \.self) { $0 }
+                }.frame(height: 4)
+                if model.showsLogs {
+                    logs
+                } else if model.showsDiagnostics {
+                    diagnostics
+                } else if model.showsSettings {
+                    settings
+                } else {
+                    actions
+                }
+                Spacer(minLength: 0)
+                Text(model.status)
+                    .font(PixelTheme.body(10))
+                    .foregroundStyle(model.failed ? PixelTheme.red : PixelTheme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.showsNyan {
+                    NyanBar(floor: model.nyanFloor, ceil: model.nyanCeil)
+                }
+            }
+            .padding(26)
+            .disabled(model.showsRemoveConfirm)
+            if model.showsRemoveConfirm {
+                removeConfirm
+            }
+        }
+        .frame(minWidth: 590, minHeight: 630)
+        .sheet(isPresented: $importing) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Добавить исключения").font(PixelTheme.body(16).bold())
+                Text("Домены из файла и их поддомены будут открываться напрямую. Новый список заменит предыдущий.")
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Ссылка на файл .yaml на GitHub", text: $link).textFieldStyle(.roundedBorder)
+                PixelActionButton(title: "Загрузить с GitHub", fill: PixelTheme.green, foreground: .black, kind: .proxy, disabled: link.isEmpty) {
+                    importing = false
+                    model.importRules(link: link)
+                    link = ""
+                }
+                PixelActionButton(title: "Выбрать файл в Finder", fill: PixelTheme.sky, foreground: .black, kind: .log, disabled: false) {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.yaml]
+                    panel.allowsMultipleSelection = false
+                    if panel.runModal() == .OK, let url = panel.url {
+                        importing = false
+                        model.importRules(file: url)
+                    }
+                }
+                Button("Отмена") { importing = false }.keyboardShortcut(.cancelAction)
+            }.padding(26).frame(width: 490).background(PixelTheme.paper).preferredColorScheme(.dark)
+        }
+        .sheet(isPresented: $choosing) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Каким приложениям нужен прокси?").font(PixelTheme.body(16).bold())
+                ForEach(Harness.allCases, id: \.self) { item in
+                    Toggle(item.rawValue, isOn: Binding(get: { targets.contains(item) }, set: { on in
+                        if on { targets.insert(item) } else { targets.remove(item) }
+                    })).toggleStyle(.checkbox).tint(PixelTheme.green)
+                }
+                Text("Оставь галочки у всех приложений, которым нужен прокси. После подключения перезапусти их.")
+                    .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
+                PixelActionButton(title: "Подключить", fill: PixelTheme.green, foreground: .black, kind: .proxy, disabled: targets.isEmpty) {
+                    choosing = false
+                    model.applyProxy(targets)
+                }
+                Button("Отмена") { choosing = false }.keyboardShortcut(.cancelAction)
+            }.padding(26).frame(width: 490).font(PixelTheme.body(13)).background(PixelTheme.paper).preferredColorScheme(.dark)
+        }
+        .onAppear { model.loadSaved() }
+    }
+
+    private var actions: some View {
+        VStack(spacing: 12) {
+            PixelActionButton(title: "Вжух и прокси", fill: PixelTheme.green, foreground: PixelTheme.ink, kind: .proxy, disabled: model.busy) {
+                targets = model.active
+                choosing = true
+            }
+            HStack {
+                ForEach([Harness.claude, .codex].filter(model.active.contains), id: \.self) { item in
+                    PixelActionButton(title: "Открыть " + item.rawValue, fill: PixelTheme.sky, foreground: .black, kind: .proxy, disabled: model.busy, showsGlyph: false) {
+                        model.launch(item)
+                    }
+                }
+            }
+            PixelActionButton(title: "Удалить настройки прокси", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: model.busy) {
+                removing = []
+                model.showsRemoveConfirm = true
+            }
+            PixelActionButton(title: "Добавить исключения", fill: PixelTheme.sky, foreground: .black, kind: .log, disabled: model.busy) {
+                importing = true
+            }
+            PixelActionButton(title: "Настройки", fill: PixelTheme.orange, foreground: PixelTheme.ink, kind: .gear, disabled: model.busy) {
+                model.showsDiagnostics = false
+                model.showsSettings = true
+            }
+            PixelActionButton(title: "Диагностика", fill: PixelTheme.sky, foreground: PixelTheme.ink, kind: .diag, disabled: model.busy) {
+                model.showsSettings = false
+                model.showsDiagnostics = true
+                model.runDiagnostics()
+            }
+            PixelActionButton(title: "Логи", fill: PixelTheme.gray, foreground: PixelTheme.ink, kind: .log, disabled: model.busy) {
+                model.openLogs()
+            }
+        }
+    }
+
+    private var logs: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Журнал команд").font(PixelTheme.body(15).bold()).foregroundStyle(PixelTheme.text)
+            ScrollViewReader { reader in
+                ScrollView {
+                    Text(verbatim: model.logText)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(PixelTheme.text).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .background(PixelTheme.field)
+                .onChange(of: model.logText, initial: true) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+            }
+            HStack(spacing: 12) {
+                PixelActionButton(title: "Обновить", fill: PixelTheme.sky, foreground: .black, kind: .log,
+                                  disabled: model.busy, expands: false, showsGlyph: false) { model.openLogs() }
+                PixelActionButton(title: "Назад", fill: PixelTheme.gray, foreground: .black, kind: .log,
+                                  disabled: model.busy, expands: false, showsGlyph: false) {
+                    model.showsLogs = false
+                    model.status = "Готово к работе."
+                    model.failed = false
+                }
+            }
+        }
+    }
+
+    private var diagnostics: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.busy {
+                HStack(spacing: 12) {
+                    ProgressView().controlSize(.small).colorScheme(.dark)
+                    Text("Проверяю соединение…").font(PixelTheme.body(11)).foregroundStyle(PixelTheme.green)
+                }.padding(.vertical, 6)
+            }
+            ForEach(model.diagnostics) { item in
+                DiagnosticRow(item: item)
+            }
+            HStack(spacing: 10) {
+                PixelActionButton(
+                    title: "Проверить",
+                    fill: PixelTheme.sky,
+                    foreground: PixelTheme.ink,
+                    kind: .diag,
+                    disabled: model.busy,
+                    expands: false,
+                    showsGlyph: false
+                ) {
+                    model.runDiagnostics()
+                }
+                PixelActionButton(
+                    title: "Назад",
+                    fill: PixelTheme.gray,
+                    foreground: PixelTheme.ink,
+                    kind: .log,
+                    disabled: model.busy,
+                    expands: false,
+                    showsGlyph: false
+                ) {
+                    model.showsDiagnostics = false
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("IP сервера")
+                .font(PixelTheme.body(10))
+                .foregroundStyle(PixelTheme.muted)
+            PixelField(text: $model.ip, secure: false)
+            Text("Пользователь SSH")
+                .font(PixelTheme.body(10))
+                .foregroundStyle(PixelTheme.muted)
+            PixelField(text: $model.user, secure: false)
+            Text("Пароль")
+                .font(PixelTheme.body(10))
+                .foregroundStyle(PixelTheme.muted)
+            PixelField(text: $model.password, secure: true)
+            HStack(spacing: 10) {
+                PixelActionButton(
+                    title: "Сохранить",
+                    fill: PixelTheme.green,
+                    foreground: PixelTheme.ink,
+                    kind: .proxy,
+                    disabled: model.busy,
+                    expands: false,
+                    showsGlyph: false
+                ) {
+                    model.saveAndClose()
+                }
+                PixelActionButton(
+                    title: "Назад",
+                    fill: PixelTheme.gray,
+                    foreground: PixelTheme.ink,
+                    kind: .log,
+                    disabled: model.busy,
+                    expands: false,
+                    showsGlyph: false
+                ) {
+                    model.showsSettings = false
+                }
+                Spacer(minLength: 0)
+            }
+            HStack {
+                Text("Release Notes").font(PixelTheme.title(13)).foregroundStyle(PixelTheme.green)
+                Spacer()
+                PixelActionButton(title: model.update.map { "Установить " + $0.version } ?? "Проверить обновления",
+                                  fill: PixelTheme.sky, foreground: .black, kind: .log, disabled: model.busy, expands: false, showsGlyph: false) {
+                    if let release = model.update { model.install(release) } else { model.checkUpdate() }
+                }
+            }
+            ScrollView {
+                Text(Self.notes).font(PixelTheme.body(10)).foregroundStyle(PixelTheme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).textSelection(.enabled)
+            }.frame(minHeight: 90, maxHeight: 160).background(PixelTheme.field)
+        }
+    }
+
+    private var removeConfirm: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 12) {
+                let all = removing == model.active
+                Text(model.active.isEmpty ? "Удалить оставшиеся настройки прокси?" : "Для каких приложений убрать прокси?")
+                    .font(PixelTheme.body(14).bold()).foregroundStyle(PixelTheme.text)
+                ForEach(Harness.allCases.filter(model.active.contains), id: \.self) { item in
+                    Toggle(item.rawValue, isOn: Binding(get: { removing.contains(item) }, set: { on in
+                        if on { removing.insert(item) } else { removing.remove(item) }
+                    })).toggleStyle(.checkbox).foregroundStyle(PixelTheme.text)
+                }
+                Text(all ? "Туннель на Mac остановится. Удаление на VPS также сотрёт сервис и ключи на сервере." : "Для остальных приложений туннель продолжит работать.")
+                    .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
+                PixelActionButton(title: "Удалить на Mac", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: !all && removing.isEmpty, showsGlyph: false) {
+                    model.removeProxy(removing, alsoVPS: false)
+                }
+                if all {
+                    PixelActionButton(title: "Удалить на Mac и VPS", fill: PixelTheme.ink, foreground: .white, kind: .trash, disabled: model.busy, showsGlyph: false) {
+                        model.removeProxy(removing, alsoVPS: true)
+                    }
+                }
+                PixelActionButton(title: "Назад", fill: PixelTheme.gray, foreground: PixelTheme.ink, kind: .log, disabled: model.busy, showsGlyph: false) {
+                    model.showsRemoveConfirm = false
+                }
+            }
+            .padding(16)
+            .background(PixelTheme.card)
+            .overlay(Rectangle().stroke(PixelTheme.muted, lineWidth: 2))
+            .padding(22)
+        }
+    }
+}
+
+struct DiagnosticRow: View {
+    var item: NetworkDiagnostics.Item
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Rectangle()
+                .fill(mark)
+                .frame(width: 10, height: 10)
+                .padding(.top, 3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.title)
+                    .font(PixelTheme.body(11))
+                    .foregroundStyle(PixelTheme.text)
+                Text(item.status)
+                    .font(PixelTheme.body(10))
+                    .foregroundStyle(PixelTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PixelTheme.field)
+        .overlay(Rectangle().stroke(PixelTheme.muted, lineWidth: 2))
+        .help(item.hover)
+    }
+
+    private var mark: Color {
+        switch item.state {
+        case .pending: return PixelTheme.gray
+        case .ok: return PixelTheme.green
+        case .failed: return PixelTheme.red
+        }
+    }
+}
+
+struct NyanBar: View {
+    var floor: Double
+    var ceil: Double
+    @State private var shown = 0.0
+
+    var body: some View {
+        GeometryReader { geo in
+            let cat = NyanArt.image
+            let aspect = max((cat?.size.width ?? 2) / max(cat?.size.height ?? 1, 1), 1)
+            let catH: CGFloat = 46
+            let catW = min(catH * aspect, geo.size.width * 0.72)
+            let travel = max(geo.size.width - catW, 1)
+            ZStack(alignment: .bottomLeading) {
+                Rectangle()
+                    .fill(PixelTheme.field)
+                    .frame(height: 6)
+                if let cat {
+                    Image(nsImage: cat)
+                        .resizable()
+                        .interpolation(.none)
+                        .frame(width: catW, height: catH)
+                        .offset(x: travel * shown, y: -8)
+                }
+            }
+        }
+        .frame(height: 58)
+        .onChange(of: floor) { _, newValue in
+            if newValue < shown { shown = newValue }
+        }
+        .task(id: floor) {
+            let cap = floor >= 1 ? 1 : max(floor, ceil - 0.012)
+            while !Task.isCancelled && shown < cap - 0.001 {
+                try? await Task.sleep(for: .milliseconds(70))
+                let step = max(0.004, (cap - shown) * 0.12)
+                shown = min(shown + step, cap)
+            }
+        }
+    }
+}
+
+enum NyanArt {
+    static let image: NSImage? = {
+        guard let url = AppResources.url(forResource: "nyan", withExtension: "png") else { return nil }
+        return NSImage(contentsOf: url)
+    }()
+}
+
+struct PixelField: View {
+    @Binding var text: String
+    var secure: Bool
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField("", text: $text)
+            } else {
+                TextField("", text: $text)
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(PixelTheme.body(12))
+        .foregroundStyle(PixelTheme.text)
+        .padding(8)
+        .background(PixelTheme.field)
+        .overlay(Rectangle().stroke(PixelTheme.muted, lineWidth: 2))
+    }
+}
