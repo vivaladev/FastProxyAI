@@ -324,6 +324,51 @@ func testApplyThenRemoveOnTemporaryHome() {
     Check.expectEqual(sshAfter, sshBefore, "локальное удаление не ходит на vps")
 }
 
+func testExternalProxyInventory() {
+    let paths = AppPaths(home: temporaryHome())
+    let shell = FakeShell { _, _, _, _ in ShellResult(status: 0, stdout: "", stderr: "") }
+    let workflow = ProxyWorkflow(paths: paths, shell: shell, binaryExists: { _ in true }, uid: 501)
+    let script = paths.home.appendingPathComponent(".local/bin/codex")
+    let scriptBody = "#!/bin/sh\nPROXY_URL='http://127.0.0.1:18081'\nexport HTTPS_PROXY=$PROXY_URL\n"
+    do {
+        try TextFiles.write(paths.zshrc, "export PATH=/bin\n\n# >>> FastProxyAI >>>\n# Cursor\n# <<< FastProxyAI <<<\n", permissions: nil)
+        try TextFiles.write(script, scriptBody, permissions: 0o700)
+        try TextFiles.write(paths.cursorSettings, CursorFiles.applySettings(nil), permissions: nil)
+        try TextFiles.write(paths.clientConfig, "test", permissions: 0o600)
+        try TextFiles.write(paths.launchAgent, "test", permissions: nil)
+        let detected = try ProxyInventory.scan(paths)
+        Check.expect(detected.managed == [.cursor] && detected.external == [.codex], "внешний Codex и Cursor")
+        let wipe = ProxyWorkflow.RemoteWipe(credentials: sample(), sshpass: "sshpass", script: "test")
+        _ = Check.expectThrows("защита VPS при внешнем скрипте") {
+            try workflow.remove(targets: [.cursor], remote: wipe)
+        }
+        try workflow.remove(targets: [.cursor])
+        let after = try ProxyInventory.scan(paths)
+        Check.expect(after.managed.isEmpty && after.external == [.codex], "удалён только Cursor")
+        Check.expectEqual(try? TextFiles.read(script), scriptBody, "внешний скрипт сохранён")
+        Check.expectEqual(try? TextFiles.read(paths.clientConfig), "test", "конфигурация туннеля сохранена")
+        Check.expectEqual(try? TextFiles.read(paths.launchAgent), "test", "агент сохранён")
+        Check.expect(shell.commands.isEmpty, "не запускались SSH или launchctl")
+        try TextFiles.write(script, "# http://127.0.0.1:18081\nexport HTTP_PROXY=http://127.0.0.1:180810", permissions: nil)
+        try TextFiles.write(paths.cursorArgv, CursorFiles.applyArgv(nil), permissions: nil)
+        let other = paths.home.appendingPathComponent("Library/Application Support/Claude/Preferences")
+        let prefs = #"{"proxy":{"server":"http://127.0.0.1:18081","mode":"fixed_servers"}}"#
+        try TextFiles.write(other, prefs, permissions: nil)
+        let env = paths.home.appendingPathComponent(".codex/.env")
+        try TextFiles.write(env, "HTTPS_PROXY=http://localhost:18081", permissions: nil)
+        let manual = try ProxyInventory.scan(paths)
+        Check.expect(manual.managed == [.cursor] && manual.external == [.codex,.claude], "распознавание без маркера zsh")
+        try workflow.remove(targets: [.cursor])
+        Check.expectEqual(try? TextFiles.read(other), prefs, "чужой профиль не меняется")
+        try FileManager.default.removeItem(at: env)
+        try FileManager.default.removeItem(at: other)
+        let cleared = try ProxyInventory.scan(paths)
+        Check.expect(cleared.external.isEmpty, "комментарий и другой порт не учитываются")
+        try workflow.remove(targets: [])
+        Check.expect(!FileManager.default.fileExists(atPath: paths.launchAgent.path), "после удаления внешней зависимости туннель можно остановить")
+    } catch { Check.expect(false, "внешние настройки: \(error)") }
+}
+
 func testRemoveOnVpsSendsTeardownWithoutPassword() {
     let home = temporaryHome()
     let paths = AppPaths(home: home)
@@ -632,6 +677,7 @@ testClientConfigStaysOnLoopback()
 testPlistUsesAbsolutePaths()
 testStepRunnerStopsOnFirstFailure()
 testVersionMatchesFile()
+testExternalProxyInventory()
 testApplyThenRemoveOnTemporaryHome()
 testSshFailureStopsBeforeLaunchAgent()
 testMissingHomebrewStopsImmediately()

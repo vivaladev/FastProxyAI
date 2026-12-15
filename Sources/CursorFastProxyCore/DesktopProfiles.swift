@@ -54,7 +54,7 @@ public enum DesktopProfiles {
 }
 
 extension ProxyWorkflow {
-    func desktopChanges(_ targets: Set<Harness>, rules: Exclusions) throws -> [(URL, String?)] {
+    func desktopChanges(_ targets: Set<Harness>, rules: Exclusions, removing: Set<Harness>? = nil) throws -> [(URL, String?)] {
         let marker = paths.egressDirectory.appendingPathComponent("managed-desktop.json")
         let record = try TextFiles.read(marker)
         typealias Entries = [String: [String: String]]
@@ -63,6 +63,7 @@ extension ProxyWorkflow {
         let proxy = ["mode": "fixed_servers", "server": ProxyCanon.proxyURL, "bypass_list": rules.bypass]
         var edits: [(URL, String?)] = []
         for target in [Harness.codex, .claude] {
+            if let removing, !removing.contains(target) { continue }
             let enabled = targets.contains(target)
             if !enabled && !owned.keys.contains(where: { $0.hasPrefix(target.rawValue + "/") }) { continue }
             let files = try DesktopProfiles.files(for: target, paths: paths)

@@ -2,8 +2,8 @@ import Foundation
 
 extension ProxyWorkflow {
     // Prepare all changes before touching any of the user's files.
-    func settingsChanges(_ targets: Set<Harness>, rules: Exclusions) throws -> [(URL, String?)] {
-        var changes = try desktopChanges(targets, rules: rules)
+    func settingsChanges(_ targets: Set<Harness>, rules: Exclusions, removing: Set<Harness>? = nil) throws -> [(URL, String?)] {
+        var changes = try desktopChanges(targets, rules: rules, removing: removing)
         let codex = paths.home.appendingPathComponent(".codex/.env")
         let claude = paths.home.appendingPathComponent(".claude/settings.json")
         let marker = paths.egressDirectory.appendingPathComponent("fastproxy-claude.json")
@@ -13,8 +13,7 @@ extension ProxyWorkflow {
         let end = "# <<< FastProxyAI <<<\n"
         let block = start + keys.map { "\($0)=\(vars[$0]!)\n" }.joined() + end
 
-        let previous = try Harness.selected(paths)
-        if targets.contains(.codex) || previous.contains(.codex) {
+        if removing?.contains(.codex) ?? (targets.contains(.codex) || FileManager.default.fileExists(atPath: codex.path)) {
             let old = try TextFiles.read(codex) ?? ""
             var text = old
             if let a = old.range(of: start), let b = old.range(of: end), a.upperBound <= b.lowerBound {
@@ -39,7 +38,7 @@ extension ProxyWorkflow {
         }
 
         let saved = try TextFiles.read(marker)
-        if targets.contains(.claude) || saved != nil {
+        if (removing?.contains(.claude) ?? true) && (targets.contains(.claude) || saved != nil) {
             let old = try TextFiles.read(claude)
             var root = old ?? "{}"
             var parser = Parser(root)

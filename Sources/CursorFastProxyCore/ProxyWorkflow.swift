@@ -58,8 +58,19 @@ public struct ProxyWorkflow {
     public func remove(remote: RemoteWipe?) throws {
         let secrets = remote?.credentials.secrets ?? [:]
         do {
+            let snapshot = try ProxyInventory.scan(paths)
+            if !snapshot.external.isEmpty && remote != nil {
+                throw WorkflowError(step: "удаление", message: "Внешние настройки используют туннель. Удаление VPS отменено.")
+            }
+            try configure([], removing: snapshot.managed)
+            let remaining = try ProxyInventory.scan(paths)
+            if !remaining.external.isEmpty || !remaining.managed.isEmpty {
+                if remote != nil {
+                    throw WorkflowError(step: "удаление", message: "Туннель используется. VPS сохранён.")
+                }
+                return
+            }
             var steps: [(String, () throws -> Void)] = [
-                ("приложения", { try self.configure([]) }),
                 ("демон", { try self.removeAgent() }),
                 ("клиент", { try self.removeClient() }),
             ]
@@ -302,12 +313,12 @@ public struct ProxyWorkflow {
     }
 
     func removeCursorProxy() throws {
-        if FileManager.default.fileExists(atPath: paths.cursorSettings.path) {
+        if try ProxyInventory.cursorUsesProxy(TextFiles.read(paths.cursorSettings) ?? "", key: "http.proxy") {
             try rewrite(paths.cursorSettings, display: paths.display(paths.cursorSettings), create: false) { text in
                 try CursorFiles.removeSettings(text ?? "")
             }
         }
-        if FileManager.default.fileExists(atPath: paths.cursorArgv.path) {
+        if try ProxyInventory.cursorUsesProxy(TextFiles.read(paths.cursorArgv) ?? "", key: "proxy-server") {
             try rewrite(paths.cursorArgv, display: paths.display(paths.cursorArgv), create: false) { text in
                 try CursorFiles.removeArgv(text ?? "")
             }

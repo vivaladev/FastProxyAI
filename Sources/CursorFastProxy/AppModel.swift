@@ -144,6 +144,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    @Published var inventory = ProxyInventory()
+
+    func showRemoval() {
+        let paths = paths
+        runValue("Проверяю настройки приложений…", {
+            try ProxyInventory.scan(paths)
+        }) { snapshot in
+            self.inventory = snapshot
+            self.active = snapshot.managed
+            self.status = "Показаны настройки прокси на этом Mac."
+            self.showsRemoveConfirm = true
+        }
+    }
+
     func removeProxy(_ targets: Set<Harness>, alsoVPS: Bool) {
         let remaining = active.subtracting(targets)
         showsRemoveConfirm = false
@@ -167,6 +181,10 @@ final class AppModel: ObservableObject {
                 return "Прокси снят на Mac и на VPS. AmneziaWG не менялся. Перезапусти приложения и терминал."
             }
             try workflow.remove(targets: targets)
+            let actual = try ProxyInventory.scan(paths)
+            if !actual.external.isEmpty {
+                return "Настройки FastProxyAI удалены для выбранных приложений. Туннель сохранён для внешних настроек."
+            }
             if !remaining.isEmpty { return "Выбранные приложения отключены. Туннель продолжает работать для остальных. Перезапусти приложения и терминал." }
             return "Прокси снят. Перезапусти приложения и терминал."
         } success: {

@@ -34,10 +34,7 @@ public enum Harness: String, CaseIterable, Sendable {
     }
 
     public static func selected(_ paths: AppPaths) throws -> Set<Harness> {
-        let saved = try split(TextFiles.read(paths.zshrc) ?? "").1
-        if !saved.isEmpty { return saved }
-        // Detect an existing local proxy.
-        return try TextFiles.read(paths.cursorSettings)?.contains(ProxyCanon.proxyURL) == true ? [.cursor] : []
+        try ProxyInventory.scan(paths).managed
     }
 
     static func profile(_ base: String, _ targets: Set<Harness>, rules: Exclusions) -> String {
@@ -55,13 +52,13 @@ public enum Harness: String, CaseIterable, Sendable {
 }
 
 extension ProxyWorkflow {
-    func configure(_ targets: Set<Harness>) throws {
+    func configure(_ targets: Set<Harness>, removing: Set<Harness>? = nil) throws {
         let original = try TextFiles.read(paths.zshrc) ?? ""
         let base = try Harness.split(original).0
         let rules = try Exclusions.load(paths)
         let updated = Harness.profile(base, targets, rules: rules)
-        let removeCursor = try Harness.selected(paths).contains(.cursor)
-        let changes = try settingsChanges(targets, rules: rules)
+        let removeCursor = !targets.contains(.cursor) && (removing?.contains(.cursor) ?? true)
+        let changes = try settingsChanges(targets, rules: rules, removing: removing)
         let snapshots = try changes.map { ($0.0, try TextFiles.read($0.0)) }
         var written = 0
         do {
@@ -77,7 +74,7 @@ extension ProxyWorkflow {
                 }
                 written += 1
             }
-            if targets.contains(.cursor) {
+            if targets.contains(.cursor) && removing == nil {
                 try installCursorProxy(rules)
             } else if removeCursor {
                 try removeCursorProxy()

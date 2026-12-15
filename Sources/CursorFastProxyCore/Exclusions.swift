@@ -58,6 +58,6 @@ extension ProxyWorkflow {
         let remaining = current.subtracting(targets)
         if remaining.isEmpty { try remove(remote: remote) }
         else if remote != nil { throw WorkflowError(step: "удаление", message: "VPS ещё используется.") }
-        else { try configure(remaining) }
+        else { try configure(remaining, removing: targets) }
     }
 }

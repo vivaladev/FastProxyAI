@@ -106,7 +106,7 @@ struct MainWindow: View {
             }
             PixelActionButton(title: "Удалить настройки прокси", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: model.busy) {
                 removing = []
-                model.showsRemoveConfirm = true
+                model.showRemoval()
             }
             PixelActionButton(title: "Добавить исключения", fill: PixelTheme.sky, foreground: .black, kind: .log, disabled: model.busy) {
                 importing = true
@@ -250,17 +250,29 @@ struct MainWindow: View {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 12) {
-                let all = removing == model.active
-                Text(model.active.isEmpty ? "Удалить оставшиеся настройки прокси?" : "Для каких приложений убрать прокси?")
+                let external = !model.inventory.external.isEmpty
+                let all = removing == model.active && !external
+                Text("Для каких приложений убрать прокси?")
                     .font(PixelTheme.body(14).bold()).foregroundStyle(PixelTheme.text)
-                ForEach(Harness.allCases.filter(model.active.contains), id: \.self) { item in
-                    Toggle(item.rawValue, isOn: Binding(get: { removing.contains(item) }, set: { on in
-                        if on { removing.insert(item) } else { removing.remove(item) }
-                    })).toggleStyle(.checkbox).foregroundStyle(PixelTheme.text)
+                ForEach(Harness.allCases, id: \.self) { item in
+                    HStack {
+                        Toggle(item.rawValue, isOn: Binding(get: { removing.contains(item) }, set: { on in
+                            if on { removing.insert(item) } else { removing.remove(item) }
+                        })).toggleStyle(.checkbox).foregroundStyle(PixelTheme.text)
+                            .disabled(!model.active.contains(item))
+                        Spacer()
+                        Text(model.inventory.description(item))
+                            .font(PixelTheme.body(9))
+                            .foregroundStyle(model.inventory.external.contains(item) ? PixelTheme.orange :
+                                (model.active.contains(item) ? PixelTheme.green : PixelTheme.muted))
+                            .multilineTextAlignment(.trailing).textSelection(.enabled)
+                    }
                 }
-                Text(all ? "Туннель на Mac остановится. Удаление на VPS также сотрёт сервис и ключи на сервере." : "Для остальных приложений туннель продолжит работать.")
+                Text(external ? "Внешние настройки используют порт 18081. Удалятся только настройки FastProxyAI. Туннель и VPS останутся включены." :
+                    (all ? "Туннель на Mac остановится. Удаление на VPS также сотрёт сервис и ключи на сервере." :
+                        (removing.isEmpty ? "Отметь приложения для отключения." : "Для остальных приложений туннель продолжит работать.")))
                     .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
-                PixelActionButton(title: "Удалить на Mac", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: !all && removing.isEmpty, showsGlyph: false) {
+                PixelActionButton(title: model.active.isEmpty && !external ? "Удалить остатки туннеля" : "Удалить на Mac", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: !all && removing.isEmpty, showsGlyph: false) {
                     model.removeProxy(removing, alsoVPS: false)
                 }
                 if all {
