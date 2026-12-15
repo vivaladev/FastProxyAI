@@ -6,6 +6,7 @@ final class MaterialBox {
 
 public struct ProxyWorkflow {
     public var paths: AppPaths
+    public var desktopRunning: (Harness) -> Bool = { _ in false }
     public var shell: Shell
     public var binaryExists: (String) -> Bool
     public var uid: Int

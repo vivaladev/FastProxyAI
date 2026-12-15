@@ -3,7 +3,7 @@ import Foundation
 extension ProxyWorkflow {
     // Prepare all changes before touching any of the user's files.
     func settingsChanges(_ targets: Set<Harness>, rules: Exclusions) throws -> [(URL, String?)] {
-        var changes: [(URL, String?)] = []
+        var changes = try desktopChanges(targets, rules: rules)
         let codex = paths.home.appendingPathComponent(".codex/.env")
         let claude = paths.home.appendingPathComponent(".claude/settings.json")
         let marker = paths.egressDirectory.appendingPathComponent("fastproxy-claude.json")

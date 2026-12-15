@@ -58,34 +58,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launch(_ target: Harness) {
-        let url = URL(fileURLWithPath: "/Applications/" + target.rawValue + ".app")
-        guard let id = Bundle(url: url)?.bundleIdentifier else {
-            failed = true
-            status = "Не найдено " + url.path
-            return
-        }
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else {
-            failed = true
-            status = "Сначала закрой " + target.rawValue + " через ⌘Q."
-            return
-        }
-        let config = NSWorkspace.OpenConfiguration()
-        let rules = (try? Exclusions.load(paths)) ?? Exclusions()
-        config.environment = rules.environment
-        config.arguments = ["--proxy-server=" + ProxyCanon.proxyURL, "--proxy-bypass-list=" + rules.bypass]
-        Task {
-            do {
-                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
-                failed = false
-                status = target.rawValue + " запущен с параметрами прокси."
-            } catch {
-                failed = true
-                status = error.localizedDescription
-            }
-        }
-    }
-
     func loadSaved() {
         active = (try? Harness.selected(paths)) ?? []
         let paths = paths
@@ -147,8 +119,8 @@ final class AppModel: ObservableObject {
             )
             var tips = ["Прокси настроен."]
             if targets.contains(.cursor) { tips.append("Закрой Cursor через ⌘Q и открой снова.") }
-            if targets.contains(.codex) { tips.append("Перезапусти Codex CLI.") }
-            if targets.contains(.claude) { tips.append("Перезапусти Claude Code. Для чата используй «Открыть Claude».") }
+            if targets.contains(.codex) { tips.append("Открой Codex Desktop или перезапусти команду codex.") }
+            if targets.contains(.claude) { tips.append("Открой Claude Desktop или перезапусти команду claude.") }
             return tips.joined(separator: " ")
         } success: {
             self.active = targets
@@ -231,12 +203,17 @@ final class AppModel: ObservableObject {
     }
 
     private nonisolated static func workflow(paths: AppPaths) -> ProxyWorkflow {
-        ProxyWorkflow(
+        var workflow = ProxyWorkflow(
             paths: paths,
             shell: ProcessShell(),
             binaryExists: { FileManager.default.isExecutableFile(atPath: $0) },
             uid: Int(getuid())
         )
+        workflow.desktopRunning = { target in
+            let id = target == .codex ? "com.openai.codex" : "com.anthropic.claudefordesktop"
+            return !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
+        }
+        return workflow
     }
 
     private func run(

@@ -86,7 +86,7 @@ struct MainWindow: View {
                         if on { targets.insert(item) } else { targets.remove(item) }
                     })).toggleStyle(.checkbox).tint(PixelTheme.green)
                 }
-                Text("Оставь галочки у всех приложений, которым нужен прокси. После подключения перезапусти их.")
+                Text("Закрой Codex Desktop и Claude Desktop через ⌘Q до изменения настроек. Выбор действует и для CLI. После подключения запускай приложения как обычно.")
                     .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
                 PixelActionButton(title: "Подключить", fill: PixelTheme.green, foreground: .black, kind: .proxy, disabled: targets.isEmpty) {
                     choosing = false
@@ -103,13 +103,6 @@ struct MainWindow: View {
             PixelActionButton(title: "Вжух и прокси", fill: PixelTheme.green, foreground: PixelTheme.ink, kind: .proxy, disabled: model.busy) {
                 targets = model.active
                 choosing = true
-            }
-            HStack {
-                ForEach([Harness.claude, .codex].filter(model.active.contains), id: \.self) { item in
-                    PixelActionButton(title: "Открыть " + item.rawValue, fill: PixelTheme.sky, foreground: .black, kind: .proxy, disabled: model.busy, showsGlyph: false) {
-                        model.launch(item)
-                    }
-                }
             }
             PixelActionButton(title: "Удалить настройки прокси", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: model.busy) {
                 removing = []

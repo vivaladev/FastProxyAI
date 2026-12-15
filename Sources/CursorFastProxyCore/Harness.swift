@@ -62,22 +62,38 @@ extension ProxyWorkflow {
         let updated = Harness.profile(base, targets, rules: rules)
         let removeCursor = try Harness.selected(paths).contains(.cursor)
         let changes = try settingsChanges(targets, rules: rules)
-        for (url, contents) in changes {
-            try log("update " + paths.display(url), secrets: [:])
-            if let contents {
-                try TextFiles.write(url, contents, permissions: 0o600)
-            } else {
-                try FileManager.default.removeItem(at: url)
+        let snapshots = try changes.map { ($0.0, try TextFiles.read($0.0)) }
+        var written = 0
+        do {
+            for (url, contents) in changes {
+                guard try TextFiles.read(url) == snapshots[written].1 else {
+                    throw WorkflowError(step: "настройки", message: "Файл изменился. Повтори настройку.")
+                }
+                try log("update " + paths.display(url), secrets: [:])
+                if let contents {
+                    try TextFiles.write(url, contents, permissions: 0o600)
+                } else {
+                    try FileManager.default.removeItem(at: url)
+                }
+                written += 1
             }
-        }
-        if targets.contains(.cursor) {
-            try installCursorProxy(rules)
-        } else if removeCursor {
-            try removeCursorProxy()
-        }
-        if original != updated {
-            try log("write ~/.zshrc FastProxyAI", secrets: [:])
-            try TextFiles.write(paths.zshrc, updated, permissions: nil)
+            if targets.contains(.cursor) {
+                try installCursorProxy(rules)
+            } else if removeCursor {
+                try removeCursorProxy()
+            }
+            if original != updated {
+                try log("write ~/.zshrc FastProxyAI", secrets: [:])
+                try TextFiles.write(paths.zshrc, updated, permissions: nil)
+            }
+        } catch {
+            for index in (0..<written).reversed() {
+                let (url, old) = snapshots[index]
+                guard try TextFiles.read(url) == changes[index].1 else { continue }
+                if let old { try TextFiles.write(url, old, permissions: 0o600) }
+                else { try FileManager.default.removeItem(at: url) }
+            }
+            throw error
         }
     }
 }

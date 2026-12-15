@@ -201,13 +201,41 @@ func testApplyThenRemoveOnTemporaryHome() {
     }
     let codex = home.appendingPathComponent(".codex/.env")
     let claude = home.appendingPathComponent(".claude/settings.json")
+    let support = home.appendingPathComponent("Library/Application Support")
+    let profiles = ["Codex/Default", "Codex/Default/Partitions/codex-browser-app", "Codex/codex-browser-app", "Claude", "Claude/Partitions/main"].map {
+        support.appendingPathComponent($0 + "/Preferences")
+    }
     do {
         try TextFiles.write(codex, "OTHER=keep", permissions: 0o600)
         try TextFiles.write(claude, #"{"env":{"OTHER":"keep"},"theme":"dark"}"#, permissions: 0o600)
         let cli: Set<Harness> = [.claude, .codex]
+        for url in profiles {
+            try TextFiles.write(url, #"{"profile":{"keep":true},"other":[42]}"#, permissions: 0o600)
+        }
+        var running = workflow
+        running.desktopRunning = { $0 == .codex }
+        let calls = shell.commands.count
+        _ = Check.expectThrows("открытый профиль") {
+            try running.apply(credentials: sample(), singBox: "x", brew: nil, sshpass: "x", script: "x", targets: cli)
+        }
+        Check.expectEqual(shell.commands.count, calls, "проверка до SSH")
+        let conflict = #"{"proxy":{"mode":"direct"}}"#
+        try TextFiles.write(profiles[0], conflict, permissions: 0o600)
+        _ = Check.expectThrows("чужой прокси") {
+            try workflow.apply(credentials: sample(), singBox: "x", brew: nil, sshpass: "x", script: "x", targets: cli)
+        }
+        Check.expectEqual(try? TextFiles.read(profiles[0]), conflict, "чужой прокси сохранён")
+        try TextFiles.write(profiles[0], #"{"profile":{"keep":true}}"#, permissions: 0o600)
         for selection in [cli, cli, [.codex], Set(Harness.allCases)] {
             try workflow.apply(credentials: sample(), singBox: "/bin/sing-box", brew: nil,
                                sshpass: "/bin/sshpass", script: "x", targets: selection)
+            for url in profiles {
+                let data = jsonObject(try TextFiles.read(url) ?? "")
+                let proxy = data?["proxy"] as? [String: String]
+                let target: Harness = url.path.contains("/Claude/") ? .claude : .codex
+                Check.expectEqual(proxy?["server"], selection.contains(target) ? ProxyCanon.proxyURL : nil, "Desktop proxy")
+                Check.expectEqual((data?["profile"] as? [String: Bool])?["keep"], true, "остальные параметры")
+            }
             let dotenv = try TextFiles.read(codex) ?? ""
             Check.expectEqual(dotenv.components(separatedBy: "HTTPS_PROXY=" + ProxyCanon.proxyURL).count, 2, "Codex .env без повторов")
             let data = jsonObject(try TextFiles.read(claude) ?? "")
@@ -249,7 +277,7 @@ func testApplyThenRemoveOnTemporaryHome() {
     do {
         let count = try workflow.importExclusions("exclude:\n  - google.com\n  - GOOGLE.com\n")
         Check.expectEqual(count, 1, "исключения без дублей")
-        for url in [paths.cursorSettings, paths.cursorArgv, codex, claude, paths.zshrc] {
+        for url in [paths.cursorSettings, paths.cursorArgv, codex, claude, paths.zshrc] + profiles {
             let text = try TextFiles.read(url) ?? ""
             Check.expect(text.contains("google.com"), "исключения в " + url.lastPathComponent)
         }
@@ -257,13 +285,17 @@ func testApplyThenRemoveOnTemporaryHome() {
             Check.expect((try? Exclusions(yaml: "exclude:\n  - " + bad)) == nil, "неверный домен")
         }
         _ = try workflow.importExclusions("exclude:\n  - example.org\n")
-        for url in [paths.cursorSettings, paths.cursorArgv, codex, claude, paths.zshrc] {
+        for url in [paths.cursorSettings, paths.cursorArgv, codex, claude, paths.zshrc] + profiles {
             let text = try TextFiles.read(url) ?? ""
             Check.expect(!text.contains("google.com") && text.contains("example.org"), "замена списка")
         }
         let before = shell.commands.count
         try workflow.remove(targets: [.codex, .claude])
         Check.expectEqual(before, shell.commands.count, "без остановки туннеля и SSH")
+        for url in profiles {
+            let data = jsonObject(try TextFiles.read(url) ?? "")
+            Check.expect(data?["proxy"] == nil && data?["profile"] != nil, "восстановление Desktop")
+        }
         let active = try Harness.selected(paths)
         Check.expect(active == [.cursor], "остался Cursor")
         Check.expect(FileManager.default.fileExists(atPath: paths.launchAgent.path), "демон сохранён")
