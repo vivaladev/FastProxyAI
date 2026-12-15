@@ -1,14 +1,11 @@
 import Foundation
 
 public enum ZshrcError: Error, Equatable, LocalizedError {
-    case missingExportPath
     case brokenMarker
     case emptyField(String)
 
     public var errorDescription: String? {
         switch self {
-        case .missingExportPath:
-            return "в ~/.zshrc нет строки export PATH"
         case .brokenMarker:
             return "блок cursor-fast-proxy в ~/.zshrc оборван"
         case .emptyField(let name):
@@ -21,7 +18,7 @@ public enum ZshrcSettings {
     public static let begin = "# >>> cursor-fast-proxy >>>"
     public static let end = "# <<< cursor-fast-proxy <<<"
 
-    public struct Credentials: Equatable, Sendable {
+    public struct Credentials: Equatable, Sendable, Codable {
         public var ip: String
         public var user: String
         public var password: String
@@ -45,17 +42,6 @@ public enum ZshrcSettings {
         try require(credentials.ip, name: "ip", allowSpaces: false)
         try require(credentials.user, name: "user", allowSpaces: false)
         try require(credentials.password, name: "password", allowSpaces: true)
-    }
-
-    public static func upsert(_ contents: String, credentials: Credentials) throws -> String {
-        try validate(credentials)
-        var lines = splitLines(contents)
-        lines = try removingBlock(lines)
-        guard let index = lines.firstIndex(where: isExportPathLine) else {
-            throw ZshrcError.missingExportPath
-        }
-        lines.insert(contentsOf: blockLines(credentials), at: index)
-        return joinLines(lines, trailingNewline: true)
     }
 
     public static func read(_ contents: String) throws -> Credentials? {
@@ -97,11 +83,14 @@ public enum ZshrcSettings {
         ]
     }
 
-    static func isExportPathLine(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("export PATH") else { return false }
-        let rest = trimmed.dropFirst("export PATH".count)
-        return rest.isEmpty || rest.hasPrefix("=") || rest.first?.isWhitespace == true
+    static func removingLegacy(_ contents: String, credentials: Credentials) throws -> String {
+        let lines = splitLines(contents)
+        guard let start = lines.firstIndex(of: begin), let stop = lines.firstIndex(of: end),
+              start < stop, Array(lines[start...stop]) == blockLines(credentials) else {
+            throw ZshrcError.brokenMarker
+        }
+        let remaining = try removingBlock(lines)
+        return joinLines(remaining, trailingNewline: !remaining.isEmpty && (contents.hasSuffix("\n") || stop == lines.count - 1))
     }
 
     static func removingBlock(_ lines: [String]) throws -> [String] {

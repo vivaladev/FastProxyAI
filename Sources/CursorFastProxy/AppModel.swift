@@ -88,19 +88,29 @@ final class AppModel: ObservableObject {
 
     func loadSaved() {
         active = (try? Harness.selected(paths)) ?? []
-        guard let text = try? TextFiles.read(paths.zshrc),
-              let saved = try? ZshrcSettings.read(text) else { return }
-        ip = saved.ip
-        user = saved.user
-        password = saved.password
+        let paths = paths
+        runValue("Проверяю Связку ключей…", {
+            try KeychainStore().loadMigrating(paths)
+        }) { result in
+            if let saved = result.0 {
+                self.ip = saved.ip
+                self.user = saved.user
+                self.password = saved.password
+            }
+            self.status = result.1
+                ? "Данные VPS перенесены в Связку ключей. Закрой старые сеансы терминала."
+                : "Готово к работе."
+        }
     }
 
     func saveAndClose() {
         let credentials = ZshrcSettings.Credentials(ip: ip, user: user, password: password)
         let paths = paths
         run("Сохраняю настройки...") {
-            try Self.workflow(paths: paths).saveCredentials(credentials)
-            return "Сохранено в ~/.zshrc перед export PATH. Уже открытый Терминал подхватит переменные в новой сессии."
+            let store = KeychainStore()
+            _ = try store.loadMigrating(paths)
+            try store.save(credentials)
+            return "Данные VPS сохранены в Связке ключей macOS."
         } success: {
             self.showsSettings = false
         }
@@ -114,8 +124,7 @@ final class AppModel: ObservableObject {
         nyanFloor = 0
         nyanCeil = 0.06
         run("Поднимаю прокси...", track: true) {
-            guard let text = try TextFiles.read(paths.zshrc),
-                  let credentials = try ZshrcSettings.read(text) else {
+            guard let credentials = try KeychainStore().read() else {
                 throw WorkflowError(step: "настройки", message: "сначала сохрани настройки")
             }
             guard let script = ToolPaths.bootstrapScript() else {
@@ -170,8 +179,7 @@ final class AppModel: ObservableObject {
         run(alsoVPS ? "Удаляю прокси на Mac и на VPS..." : "Удаляю прокси...") {
             let workflow = Self.workflow(paths: paths)
             if alsoVPS {
-                guard let text = try TextFiles.read(paths.zshrc),
-                      let credentials = try ZshrcSettings.read(text) else {
+                guard let credentials = try KeychainStore().read() else {
                     throw WorkflowError(step: "vps", message: "сначала сохрани настройки")
                 }
                 guard let script = ToolPaths.teardownScript() else {

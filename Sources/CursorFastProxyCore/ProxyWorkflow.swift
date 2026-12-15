@@ -28,42 +28,6 @@ public struct ProxyWorkflow {
         self.timeZone = timeZone
     }
 
-    public func saveCredentials(_ credentials: ZshrcSettings.Credentials) throws {
-        let secrets = credentials.secrets
-        do {
-            try ZshrcSettings.validate(credentials)
-            let existing = try TextFiles.read(paths.zshrc) ?? ""
-            let updated = try ZshrcSettings.upsert(existing, credentials: credentials)
-            try TextFiles.write(paths.zshrc, updated, permissions: nil)
-            try log("zsh -c 'source ~/.zshrc'", secrets: secrets)
-            let result = try shell.run(
-                executable: "/bin/zsh",
-                arguments: [
-                    "-c",
-                    "source \"$1\"; printf '%s\\n' \"$CURSOR_FAST_PROXY_IP\" \"$CURSOR_FAST_PROXY_USER\" \"$CURSOR_FAST_PROXY_PASS\"",
-                    "cursor-fast-proxy",
-                    paths.zshrc.path,
-                ],
-                environment: [:],
-                standardInput: nil
-            )
-            if result.status != 0 {
-                throw WorkflowError(step: "настройки", message: trimmed(result.stderr))
-            }
-            var lines = result.stdout.components(separatedBy: "\n")
-            if lines.last?.isEmpty == true { lines.removeLast() }
-            guard lines.count >= 3 else {
-                throw WorkflowError(step: "настройки", message: "source не подхватил CURSOR_FAST_PROXY_IP, CURSOR_FAST_PROXY_USER, CURSOR_FAST_PROXY_PASS")
-            }
-            let tail = Array(lines.suffix(3))
-            guard tail[0] == credentials.ip, tail[1] == credentials.user, tail[2] == credentials.password else {
-                throw WorkflowError(step: "настройки", message: "source не подхватил CURSOR_FAST_PROXY_IP, CURSOR_FAST_PROXY_USER, CURSOR_FAST_PROXY_PASS")
-            }
-        } catch {
-            throw record(error, fallbackStep: "настройки", secrets: secrets)
-        }
-    }
-
     public func apply(credentials: ZshrcSettings.Credentials, singBox: String, brew: String?, sshpass: String, script: String, targets: Set<Harness> = [.cursor]) throws {
         let secrets = credentials.secrets
         do {

@@ -43,58 +43,6 @@ func jsonObject(_ text: String) -> [String: Any]? {
     (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
 }
 
-func testInsertsBlockImmediatelyBeforeExportPath() {
-    let original = """
-    # comment
-    echo hi
-    export PATH="/usr/bin:$PATH"
-
-    """
-    guard let updated = try? ZshrcSettings.upsert(original, credentials: sample()) else {
-        Check.expect(false, "upsert")
-        return
-    }
-    guard let pathIndex = updated.range(of: "export PATH="),
-          let blockIndex = updated.range(of: ZshrcSettings.begin) else {
-        Check.expect(false, "маркеры блока")
-        return
-    }
-    Check.expect(blockIndex.lowerBound < pathIndex.lowerBound, "блок должен стоять перед export PATH")
-    let between = updated[blockIndex.upperBound..<pathIndex.lowerBound]
-    Check.expect(!between.contains("echo hi"), "между блоком и PATH не должно быть старых строк")
-    Check.expect(updated.contains("export CURSOR_FAST_PROXY_IP='203.0.113.10'"), "ip в блоке")
-    Check.expect(updated.contains("echo hi"), "старые строки сохранены")
-    Check.expectEqual(try? ZshrcSettings.read(updated), sample(), "чтение блока")
-}
-
-func testReplacesExistingBlockAndKeepsItBeforePath() {
-    guard let first = try? ZshrcSettings.upsert("export PATH=/usr/bin\n", credentials: sample()) else {
-        Check.expect(false, "первый upsert")
-        return
-    }
-    var next = sample()
-    next.password = "new'secret"
-    guard let second = try? ZshrcSettings.upsert(first, credentials: next) else {
-        Check.expect(false, "второй upsert")
-        return
-    }
-    Check.expectEqual(second.components(separatedBy: ZshrcSettings.begin).count, 2, "один блок")
-    Check.expect(second.contains("export CURSOR_FAST_PROXY_PASS='new'\\''secret'"), "экранирование кавычки")
-    Check.expectEqual((try? ZshrcSettings.read(second))?.password, "new'secret", "пароль с кавычкой")
-    if let path = second.range(of: "export PATH=/usr/bin"), let block = second.range(of: ZshrcSettings.begin) {
-        Check.expect(block.lowerBound < path.lowerBound, "блок остаётся перед PATH")
-    } else {
-        Check.expect(false, "нет PATH или блока")
-    }
-}
-
-func testMissingExportPathDoesNotProduceABlock() {
-    let error = Check.expectThrows("нет export PATH") {
-        _ = try ZshrcSettings.upsert("echo only\n", credentials: sample())
-    }
-    Check.expectEqual(error as? ZshrcError, ZshrcError.missingExportPath, "тип ошибки PATH")
-}
-
 func testMasksSecretsByName() {
     let secrets = sample().secrets
     let line = CommandLog.commandLine(
@@ -521,31 +469,50 @@ func testBootstrapRetriesWhenServiceStillLoaded() {
     Check.expect(prints >= 2, "ждали выгрузку сервиса")
 }
 
-func testSaveSourcesAndRejectsBrokenShell() {
-    let home = temporaryHome()
-    let paths = AppPaths(home: home)
-    try? Data("# profile\nexport PATH=/bin\n".utf8).write(to: paths.zshrc)
-    let shell = FakeShell { _, _, _, _ in
-        ShellResult(status: 0, stdout: "hello\n203.0.113.10\nroot\nhunter2\n", stderr: "")
+final class MemoryStore: CredentialStore {
+    var value: ZshrcSettings.Credentials?
+    var discard = false
+    func read() throws -> ZshrcSettings.Credentials? { value }
+    func write(_ value: ZshrcSettings.Credentials) throws {
+        if !discard { self.value = value }
     }
-    let workflow = ProxyWorkflow(paths: paths, shell: shell, binaryExists: { _ in true }, uid: 1, now: { stamp }, timeZone: zone)
-    do { try workflow.saveCredentials(sample()) } catch {
-        Check.expect(false, "save: \(error)")
-        return
-    }
-    let text = (try? String(contentsOf: paths.zshrc, encoding: .utf8)) ?? ""
-    if let block = text.range(of: ZshrcSettings.begin), let path = text.range(of: "export PATH=/bin") {
-        Check.expect(block.lowerBound < path.lowerBound, "блок перед PATH")
-    } else {
-        Check.expect(false, "нет блока после сохранения")
-    }
-    let broken = FakeShell { _, _, _, _ in
-        ShellResult(status: 1, stdout: "", stderr: "bad hunter2")
-    }
-    let again = ProxyWorkflow(paths: paths, shell: broken, binaryExists: { _ in true }, uid: 1, now: { stamp }, timeZone: zone)
-    _ = Check.expectThrows("битый source") { try again.saveCredentials(sample()) }
-    let log = (try? String(contentsOf: paths.commandLog, encoding: .utf8)) ?? ""
-    Check.expect(!log.contains("hunter2"), "лог source без пароля")
+}
+
+func testMigration() {
+    let paths = AppPaths(home: temporaryHome())
+    let store = MemoryStore()
+    let before = "# profile\n"
+    let after = "export PATH=/bin\n# >>> FastProxyAI >>>\n# Cursor\n# <<< FastProxyAI <<<"
+    let legacy = before + """
+    # >>> cursor-fast-proxy >>>
+    export CURSOR_FAST_PROXY_IP='203.0.113.10'
+    export CURSOR_FAST_PROXY_USER='root'
+    export CURSOR_FAST_PROXY_PASS='new'\\''secret'
+    # <<< cursor-fast-proxy <<<
+    """ + "\n" + after
+    do {
+        try store.save(sample())
+        Check.expect(!FileManager.default.fileExists(atPath: paths.zshrc.path), "нет записи в профиль")
+        try TextFiles.write(paths.zshrc, legacy, permissions: 0o600)
+        _ = Check.expectThrows("конфликт") { _ = try store.loadMigrating(paths) }
+        Check.expectEqual(store.value, sample(), "сохранена существующая запись")
+        store.value = nil
+        store.discard = true
+        _ = Check.expectThrows("запись не подтверждена") { _ = try store.loadMigrating(paths) }
+        Check.expectEqual(try? TextFiles.read(paths.zshrc), legacy, "данные сохранены при ошибке")
+        store.discard = false
+        let result = try store.loadMigrating(paths)
+        Check.expect(result.1 && result.0?.password == "new'secret", "перенос с кавычкой")
+        Check.expectEqual(try? TextFiles.read(paths.zshrc), before + after, "прочие строки нетронуты")
+        let repeated = try store.loadMigrating(paths)
+        Check.expect(!repeated.1 && repeated.0 == result.0, "однократный перенос")
+        try store.save(sample())
+        Check.expectEqual(store.value, sample(), "обновление данных")
+        let damaged = legacy.replacingOccurrences(of: ZshrcSettings.end, with: "# missing")
+        try TextFiles.write(paths.zshrc, damaged, permissions: 0o600)
+        _ = Check.expectThrows("оборванный блок") { _ = try store.loadMigrating(paths) }
+        Check.expectEqual(try? TextFiles.read(paths.zshrc), damaged, "не трогать повреждённый блок")
+    } catch { Check.expect(false, "перенос: \(error)") }
 }
 
 func testTunnelFailureLeavesCursorUntouched() {
@@ -626,9 +593,6 @@ final class FakeShell: Shell {
     }
 }
 
-testInsertsBlockImmediatelyBeforeExportPath()
-testReplacesExistingBlockAndKeepsItBeforePath()
-testMissingExportPathDoesNotProduceABlock()
 testMasksSecretsByName()
 testSettingsRoundTripKeepsUnrelatedKeys()
 testArgvRoundTrip()
@@ -639,7 +603,7 @@ testVersionMatchesFile()
 testApplyThenRemoveOnTemporaryHome()
 testSshFailureStopsBeforeLaunchAgent()
 testMissingHomebrewStopsImmediately()
-testSaveSourcesAndRejectsBrokenShell()
+testMigration()
 testPortCheckWaitsUntilListen()
 testBootstrapRetriesWhenServiceStillLoaded()
 testRemoveOnVpsSendsTeardownWithoutPassword()

@@ -12,6 +12,7 @@ struct ProcessShell: Shell {
         process.arguments = arguments
         var env = ProcessInfo.processInfo.environment
         let proxyKeys = [
+            "CURSOR_FAST_PROXY_IP", "CURSOR_FAST_PROXY_USER", "CURSOR_FAST_PROXY_PASS",
             "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
             "SOCKS_PROXY", "SOCKS5_PROXY", "socks_proxy", "socks5_proxy",
             "GIT_HTTP_PROXY", "GIT_HTTPS_PROXY",
