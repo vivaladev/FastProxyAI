@@ -349,6 +349,13 @@ func testExternalProxyInventory() {
         Check.expectEqual(try? TextFiles.read(paths.clientConfig), "test", "конфигурация туннеля сохранена")
         Check.expectEqual(try? TextFiles.read(paths.launchAgent), "test", "агент сохранён")
         Check.expect(shell.commands.isEmpty, "не запускались SSH или launchctl")
+        Check.expect(after.description(.codex).contains("Не настроено"), "скрипт не считается настройкой FastProxyAI")
+        Check.expect(after.externalDescription(.codex)?.contains(".local/bin/codex") == true, "источник вынесен отдельно")
+        try workflow.resetServer(wipe)
+        Check.expect(shell.commands.count == 1 && shell.commands[0].0 == "sshpass", "серверный сброс вызывает только SSH")
+        Check.expectEqual(try? TextFiles.read(paths.clientConfig), "test", "локальный клиент сохранён при сбросе VPS")
+        Check.expectEqual(try? TextFiles.read(paths.launchAgent), "test", "локальный агент сохранён при сбросе VPS")
+        Check.expectEqual(try? TextFiles.read(script), scriptBody, "скрипт сохранён при сбросе VPS")
         try TextFiles.write(script, "# http://127.0.0.1:18081\nexport HTTP_PROXY=http://127.0.0.1:180810", permissions: nil)
         try TextFiles.write(paths.cursorArgv, CursorFiles.applyArgv(nil), permissions: nil)
         let other = paths.home.appendingPathComponent("Library/Application Support/Claude/Preferences")
@@ -651,6 +658,29 @@ func testDiagnosticsReportsEachCheck() {
     Check.expectEqual(missing[2].status, "в настройках нет ip", "нет адреса vps")
 }
 
+func testDiagnosticLog() {
+    let probe = FakeShell { executable, args, _, _ in
+        if executable.hasSuffix("route") { return ShellResult(status: 0, stdout: " interface: utun4\n", stderr: "") }
+        if executable.hasSuffix("curl") {
+            Check.expect(args.contains("--noproxy") && args.first == "-q", "без влияния окружения и curlrc")
+            if args.last == "https://api.anthropic.com/" {
+                return ShellResult(status: 28, stdout: "200/000", stderr: "private details")
+            }
+            return ShellResult(status: 0, stdout: "200/403", stderr: "")
+        }
+        return ShellResult(status: 0, stdout: "state = running", stderr: "")
+    }
+    var lines = [String]()
+    let results = try? NetworkDiagnostics.collect(shell: probe, uid: 501, vpsHost: "203.0.113.10",
+        targets: Set(Harness.allCases), clientHost: "203.0.113.11") { lines.append($0) }
+    let text = lines.joined(separator: "\n")
+    Check.expect(results?.last?.state == .failed, "частичный отказ не скрыт")
+    Check.expect(text.contains("utun4") && text.contains("разные адреса"), "маршрут и конфликт адресов")
+    Check.expect(text.contains("curl 28") && text.contains("CONNECT 200") && text.contains("HTTP 403"), "этапы HTTP")
+    Check.expect(text.contains("Codex") && text.contains("Claude") && text.contains("Cursor"), "проверены все приложения")
+    Check.expect(!text.contains("203.0.113") && !text.contains("private details"), "без адреса VPS и сырого stderr")
+}
+
 func curlResult(_ executable: String) -> ShellResult? {
     guard executable.hasSuffix("curl") else { return nil }
     return ShellResult(status: 0, stdout: "200", stderr: "")
@@ -687,6 +717,7 @@ testBootstrapRetriesWhenServiceStillLoaded()
 testRemoveOnVpsSendsTeardownWithoutPassword()
 testApplyProgressReachesEnd()
 testTunnelFailureLeavesCursorUntouched()
+testDiagnosticLog()
 testDiagnosticsReportsEachCheck()
 
 if Check.failed > 0 {

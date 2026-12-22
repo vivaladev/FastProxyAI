@@ -5,9 +5,14 @@ set -euo pipefail
 UNIT="/etc/systemd/system/sing-box-cursor.service"
 CONF_DIR="/etc/sing-box-cursor"
 
-systemctl disable --now sing-box-cursor || true
+if [[ ! -e "$UNIT" && ! -d "$CONF_DIR" ]]; then
+  exit 0
+fi
+if [[ -e "$UNIT" ]]; then
+  systemctl disable --now sing-box-cursor
+fi
 rm -f "$UNIT"
-systemctl daemon-reload || true
+systemctl daemon-reload
 rm -rf "$CONF_DIR"
 
 if command -v ufw >/dev/null 2>&1; then

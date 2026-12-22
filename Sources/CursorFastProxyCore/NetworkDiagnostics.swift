@@ -21,63 +21,99 @@ public enum NetworkDiagnostics {
 
     public static func pending() -> [Item] {
         [
-            item("proxy", "Прокси включён", .pending, "ещё не проверялось", proxyEnabledDetail),
-            item("reach", "Коннект до прокси", .pending, "ещё не проверялось", proxyReachableDetail),
-            item("direct", "Коннект до VPS из этой сети", .pending, "ещё не проверялось", vpsDirectDetail),
-            item("tunnel", "Коннект до VPS через туннель", .pending, "ещё не проверялось", vpsTunnelDetail),
+            item("proxy", "Локальный sing-box", .pending, "ещё не проверялось", proxyEnabledDetail),
+            item("reach", "Локальный порт", .pending, "ещё не проверялось", proxyReachableDetail),
+            item("direct", "TCP до VPS по текущему маршруту", .pending, "ещё не проверялось", vpsDirectDetail),
+            item("tunnel", "HTTPS через прокси", .pending, "ещё не проверялось", vpsTunnelDetail),
         ]
     }
 
-    public static func collect(shell: Shell, uid: Int, vpsHost: String, targets: Set<Harness> = [.cursor]) throws -> [Item] {
-        let launch = try shell.run(
-            executable: "/bin/launchctl",
-            arguments: ["print", "gui/\(uid)/\(ProxyCanon.label)"],
-            environment: [:],
-            standardInput: nil
-        )
-        let enabled = proxyEnabled(launchctlStatus: launch.status, output: launch.stdout + launch.stderr)
-
-        let local = try shell.run(
-            executable: "/usr/bin/nc",
-            arguments: ["-z", "-G", "3", ProxyCanon.listenHost, String(ProxyCanon.listenPort)],
-            environment: [:],
-            standardInput: nil
-        )
-        let reachable = proxyReachable(status: local.status)
-
-        let host = vpsHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let direct: Item
-        if host.isEmpty || host.contains(where: \.isWhitespace) {
-            direct = item("direct", "Коннект до VPS из этой сети", .failed, "в настройках нет ip", vpsDirectDetail)
-        } else {
-            let remote = try shell.run(
-                executable: "/usr/bin/nc",
-                arguments: ["-z", "-G", "5", host, String(ProxyCanon.serverPort)],
-                environment: [:],
-                standardInput: nil
-            )
-            direct = vpsDirect(status: remote.status)
+    public static func collect(shell: Shell, uid: Int, vpsHost: String,
+                               targets: Set<Harness> = [.cursor], clientHost: String? = nil,
+                               log: (String) -> Void = { _ in }) throws -> [Item] {
+        let start = Date()
+        func emit(_ message: String) {
+            log(String(format: "[+%.1f с] ", Date().timeIntervalSince(start)) + message)
         }
-
-        var tunnel = vpsTunnel(status: 1, httpCode: "")
-        for target in Harness.allCases where targets.isEmpty ? target == .cursor : targets.contains(target) {
-            let result = try shell.run(
-                executable: "/usr/bin/curl", arguments: curlArguments(target),
-                environment: [:], standardInput: nil
-            )
-            tunnel = vpsTunnel(status: result.status, httpCode: result.stdout)
-            tunnel.detail = "Проверка через прокси: " + target.probe + ". Любой HTTP-код подтверждает соединение."
-            if tunnel.state == .failed {
-                tunnel.status = target.rawValue + " — " + tunnel.status
-                break
+        func run(_ executable: String, _ arguments: [String]) -> ShellResult {
+            do {
+                return try shell.run(executable: executable, arguments: arguments, environment: [:], standardInput: nil)
+            } catch {
+                emit("Не удалось запустить " + URL(fileURLWithPath: executable).lastPathComponent)
+                return ShellResult(status: -1, stdout: "", stderr: "")
             }
         }
+        let launch = run("/bin/launchctl", ["print", "gui/\(uid)/\(ProxyCanon.label)"])
+        let enabled = proxyEnabled(launchctlStatus: launch.status, output: launch.stdout + launch.stderr)
+        emit("launchctl • " + enabled.status)
+        let local = run("/usr/bin/nc", ["-z", "-G", "3", ProxyCanon.listenHost, String(ProxyCanon.listenPort)])
+        let reachable = proxyReachable(status: local.status)
+        emit("TCP 127.0.0.1:18081 • " + reachable.status)
+        let host = vpsHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let direct: Item
+        if host.isEmpty || host.hasPrefix("-") || host.contains(where: \.isWhitespace) {
+            direct = item("direct", "TCP до VPS по текущему маршруту", .failed, "в настройках нет ip", vpsDirectDetail)
+        } else {
+            if let clientHost, clientHost != host {
+                emit("Внимание! В настройках VPS и конфиге sing-box разные адреса. Повтори «Вжух и прокси».")
+            }
+            let route = run("/sbin/route", ["-n", "get", host])
+            if let line = route.stdout.components(separatedBy: "\n").first(where: { $0.contains("interface:") }),
+               let device = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces),
+               device.range(of: #"^(utun|en|ppp|ipsec|bridge)[0-9]+$"#, options: .regularExpression) != nil {
+                emit("Маршрут к VPS • " + device + (device.hasPrefix("utun") ? " (туннель VPN)" : ""))
+            }
+            let remote = run("/usr/bin/nc", ["-z", "-G", "5", host, String(ProxyCanon.serverPort)])
+            direct = vpsDirect(status: remote.status)
+        }
+        emit("VPS • " + direct.status)
+        if targets.isEmpty { emit("Нет выбранных приложений. Cursor используется для контрольного запроса.") }
+        var failed: [String] = []
+        var details = [String]()
+        for target in Harness.allCases where targets.isEmpty ? target == .cursor : targets.contains(target) {
+            emit("Через sing-box → " + target.probe)
+            var args = curlArguments(target)
+            if let index = args.firstIndex(of: "%{http_code}") { args[index] = "%{http_connect}/%{http_code}" }
+            let response = run("/usr/bin/curl", args)
+            let fields = response.stdout.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "/")
+            let code = fields.last ?? ""
+            let reached = TunnelProbe.reached(status: response.status, httpCode: code)
+            let connect = fields.count == 2 ? Int(fields[0]) : nil
+            let prefix = connect.map { "CONNECT \($0) • " } ?? ""
+            let message = reached ? "HTTP \(Int(code) ?? 0)" : "curl \(response.status) • " + failure(response.status)
+            emit(target.rawValue + " • " + prefix + message)
+            details.append(target.probe + " • " + message)
+            if !reached { failed.append(target.rawValue) }
+        }
+        let tunnel = item("tunnel", targets.isEmpty ? "Контрольный HTTPS-запрос" : "HTTPS через прокси", failed.isEmpty ? .ok : .failed,
+                          failed.isEmpty ? "Получен HTTP-ответ" : "Нет ответа от " + failed.joined(separator: ", "),
+                          details.joined(separator: "\n"))
+        if failed.isEmpty {
+            emit("Получен HTTP-ответ. Код 4xx/5xx подтверждает доступность сервера, но не успех запроса к API.")
+        } else if direct.state == .ok {
+            emit("TCP 8443 открыт, но HTTPS не прошёл. Проверь журнал sing-box и маршрут к VPS.")
+        }
+        emit("Проверка завершена.")
         return [enabled, reachable, direct, tunnel]
+    }
+
+    private static func failure(_ status: Int32) -> String {
+        switch status {
+        case 5, 6: return "не удалось определить адрес"
+        case 7: return "нет подключения к локальному прокси"
+        case 28: return "истекло время ожидания"
+        case 35: return "ошибка TLS или обрыв туннеля"
+        case 52: return "пустой ответ"
+        case 56: return "соединение прервано"
+        case 60: return "ошибка сертификата TLS"
+        case 0: return "нет HTTP-кода"
+        default: return "запрос не выполнен"
+        }
     }
 
     public static func curlArguments(_ target: Harness = .cursor) -> [String] {
         [
-            "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+            "-q", "--noproxy", "", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
             "--max-time", "20",
             "-x", ProxyCanon.proxyURL,
             target.probe,
@@ -87,30 +123,30 @@ public enum NetworkDiagnostics {
     public static func proxyEnabled(launchctlStatus: Int32, output: String) -> Item {
         let running = launchctlStatus == 0 && output.contains("state = running")
         if running {
-            return item("proxy", "Прокси включён", .ok, "агент запущен", proxyEnabledDetail)
+            return item("proxy", "Локальный sing-box", .ok, "агент запущен", proxyEnabledDetail)
         }
-        return item("proxy", "Прокси включён", .failed, "агент не запущен", proxyEnabledDetail)
+        return item("proxy", "Локальный sing-box", .failed, "агент не запущен", proxyEnabledDetail)
     }
 
     public static func proxyReachable(status: Int32) -> Item {
         if status == 0 {
-            return item("reach", "Коннект до прокси", .ok, "порт отвечает", proxyReachableDetail)
+            return item("reach", "Локальный порт", .ok, "порт отвечает", proxyReachableDetail)
         }
-        return item("reach", "Коннект до прокси", .failed, "до порта не достучаться", proxyReachableDetail)
+        return item("reach", "Локальный порт", .failed, "до порта не достучаться", proxyReachableDetail)
     }
 
     public static func vpsDirect(status: Int32) -> Item {
         if status == 0 {
-            return item("direct", "Коннект до VPS из этой сети", .ok, "TCP 8443 открыт", vpsDirectDetail)
+            return item("direct", "TCP до VPS по текущему маршруту", .ok, "TCP 8443 открыт", vpsDirectDetail)
         }
-        return item("direct", "Коннект до VPS из этой сети", .failed, "TCP 8443 не открывается", vpsDirectDetail)
+        return item("direct", "TCP до VPS по текущему маршруту", .failed, "TCP 8443 не открывается", vpsDirectDetail)
     }
 
     public static func vpsTunnel(status: Int32, httpCode: String) -> Item {
         if TunnelProbe.reached(status: status, httpCode: httpCode) {
-            return item("tunnel", "Коннект до VPS через туннель", .ok, "облако ответило через прокси", vpsTunnelDetail)
+            return item("tunnel", "HTTPS через прокси", .ok, "облако ответило через прокси", vpsTunnelDetail)
         }
-        return item("tunnel", "Коннект до VPS через туннель", .failed, "туннель ответ не принёс", vpsTunnelDetail)
+        return item("tunnel", "HTTPS через прокси", .failed, "туннель ответ не принёс", vpsTunnelDetail)
     }
 
     private static func item(_ id: String, _ title: String, _ state: State, _ status: String, _ detail: String) -> Item {
@@ -119,6 +155,6 @@ public enum NetworkDiagnostics {
 
     static let proxyEnabledDetail = "LaunchAgent ru.local.cursor-singbox должен быть загружен, а процесс sing-box запущен. Без этого локального прокси нет, и приложениям некуда отдавать свой трафик. Поднимается кнопкой «Вжух и прокси»."
     static let proxyReachableDetail = "Открывается TCP к 127.0.0.1:18081. Сюда приложения отправляют запросы. Агент может числиться запущенным, пока порт ещё не слушает или слушает не loopback."
-    static let vpsDirectDetail = "Прямое TCP с этого Mac на сохранённый адрес VPS, порт 8443, мимо локального прокси. Так видно, пускает ли текущая сеть пакет до сервера. Если включена Amnezia, её фильтр режет выход в обход туннеля, и проверка красная, хотя сам VPS жив."
-    static let vpsTunnelDetail = "HTTPS-запрос к api2.cursor.sh идёт через http://127.0.0.1:18081. sing-box открывает VLESS+Reality до VPS:8443 и приносит ответ обратно. Успех — любой HTTP-код. Таймаут значит, что рукопожатие Reality не прошло: Cursor смотрит в локальный порт, но облако через туннель не открывается."
+    static let vpsDirectDetail = "TCP 8443 проверяется по текущему маршруту macOS. При включённой Amnezia он может проходить через VPN. Открытый порт не подтверждает работу REALITY."
+    static let vpsTunnelDetail = "HTTPS-запрос через локальный прокси к API выбранного приложения."
 }

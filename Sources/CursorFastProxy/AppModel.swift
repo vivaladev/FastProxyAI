@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var showsSettings = false
     @Published var showsDiagnostics = false
+    @Published var diagnosticLog = ""
     @Published var diagnostics = NetworkDiagnostics.pending()
     @Published var showsRemoveConfirm = false
     @Published var showsNyan = false
@@ -158,6 +159,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func resetServer() {
+        showsRemoveConfirm = false
+        let paths = paths
+        let expected = ip
+        run("Удаляю сервис FastProxyAI на VPS…") {
+            guard let credentials = try KeychainStore().read(), credentials.ip == expected else {
+                throw WorkflowError(step: "VPS", message: "Проверь и сохрани адрес VPS в настройках.")
+            }
+            guard let script = ToolPaths.teardownScript() else {
+                throw WorkflowError(step: "VPS", message: "В приложении нет teardown-vps.sh")
+            }
+            let sshpass = (ToolPaths.brewPrefix() ?? "/opt/homebrew") + "/bin/sshpass"
+            try Self.workflow(paths: paths).resetServer(.init(credentials: credentials, sshpass: sshpass, script: script))
+            return "Сервис и ключи удалены с VPS. Нажми «Вжух и прокси», чтобы создать новый туннель."
+        }
+    }
+
     func removeProxy(_ targets: Set<Harness>, alsoVPS: Bool) {
         let remaining = active.subtracting(targets)
         showsRemoveConfirm = false
@@ -197,11 +215,21 @@ final class AppModel: ObservableObject {
 
     func runDiagnostics() {
         diagnostics = NetworkDiagnostics.pending()
+        diagnosticLog = ""
+        let config = paths.clientConfig
+        let logLine: @Sendable (String) -> Void = { [weak self] line in
+            DispatchQueue.main.async { [weak self] in self?.diagnosticLog += line + "\n" }
+        }
         let host = ip
         let targets = active
         let uid = Int(getuid())
         runValue("Проверяю сеть...") {
-            try NetworkDiagnostics.collect(shell: ProcessShell(), uid: uid, vpsHost: host, targets: targets)
+            let data = try? Data(contentsOf: config)
+            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let clientHost = (json?["outbounds"] as? [[String: Any]])?.first?["server"] as? String
+            if clientHost == nil { logLine("Конфигурация клиента sing-box не найдена или не читается.") }
+            return try NetworkDiagnostics.collect(shell: ProcessShell(), uid: uid, vpsHost: host,
+                                                  targets: targets, clientHost: clientHost, log: logLine)
         } success: { report in
             self.diagnostics = report
             self.status = "Диагностика готова."

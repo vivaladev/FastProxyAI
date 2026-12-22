@@ -8,6 +8,7 @@ struct MainWindow: View {
 
     @State private var importing = false
     @State private var link = ""
+    @State private var confirmReset = false
     @State private var removing = Set<Harness>()
     @State private var choosing = false
     @State private var targets = Set<Harness>()
@@ -55,6 +56,12 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 590, minHeight: 630)
+        .alert("Удалить сервис и ключи на VPS?", isPresented: $confirmReset) {
+            Button("Отмена", role: .cancel) {}
+            Button("Удалить только на VPS", role: .destructive) { model.resetServer() }
+        } message: {
+            Text("Сервер \(model.ip). Все устройства с этими ключами потеряют доступ через sing-box. Настройки Mac, SSH и Amnezia сохранятся. Для повторной установки нажми «Вжух и прокси».")
+        }
         .sheet(isPresented: $importing) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Добавить исключения").font(PixelTheme.body(16).bold())
@@ -164,6 +171,18 @@ struct MainWindow: View {
             ForEach(model.diagnostics) { item in
                 DiagnosticRow(item: item)
             }
+            Text("Журнал проверки").font(PixelTheme.body(11).bold()).foregroundStyle(PixelTheme.green)
+            ScrollViewReader { reader in
+                ScrollView {
+                    Text(verbatim: model.diagnosticLog)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(PixelTheme.text).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    Color.clear.frame(height: 1).id("last")
+                }
+                .frame(minHeight: 95, maxHeight: 170).background(PixelTheme.field)
+                .onChange(of: model.diagnosticLog) { _, _ in reader.scrollTo("last", anchor: .bottom) }
+            }
             HStack(spacing: 10) {
                 PixelActionButton(
                     title: "Проверить",
@@ -263,12 +282,19 @@ struct MainWindow: View {
                         Spacer()
                         Text(model.inventory.description(item))
                             .font(PixelTheme.body(9))
-                            .foregroundStyle(model.inventory.external.contains(item) ? PixelTheme.orange :
-                                (model.active.contains(item) ? PixelTheme.green : PixelTheme.muted))
+                            .foregroundStyle(model.active.contains(item) ? PixelTheme.green : PixelTheme.muted)
                             .multilineTextAlignment(.trailing).textSelection(.enabled)
                     }
                 }
-                Text(external ? "Внешние настройки используют порт 18081. Удалятся только настройки FastProxyAI. Туннель и VPS останутся включены." :
+                if external {
+                    ForEach(Harness.allCases, id: \.self) { target in
+                        if let source = model.inventory.externalDescription(target) {
+                            Text("Вне FastProxyAI • " + target.rawValue + " • " + source)
+                                .font(PixelTheme.body(9)).foregroundStyle(PixelTheme.orange)
+                        }
+                    }
+                }
+                Text(external ? "В сторонних файлах упомянут порт 18081. Это не означает активное подключение. При удалении на Mac туннель сохранится." :
                     (all ? "Туннель на Mac остановится. Удаление на VPS также сотрёт сервис и ключи на сервере." :
                         (removing.isEmpty ? "Отметь приложения для отключения." : "Для остальных приложений туннель продолжит работать.")))
                     .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -279,6 +305,9 @@ struct MainWindow: View {
                     PixelActionButton(title: "Удалить на Mac и VPS", fill: PixelTheme.ink, foreground: .white, kind: .trash, disabled: model.busy, showsGlyph: false) {
                         model.removeProxy(removing, alsoVPS: true)
                     }
+                }
+                PixelActionButton(title: "Удалить только на VPS…", fill: PixelTheme.orange, foreground: .black, kind: .trash, disabled: model.busy || model.ip.isEmpty, showsGlyph: false) {
+                    confirmReset = true
                 }
                 PixelActionButton(title: "Назад", fill: PixelTheme.gray, foreground: PixelTheme.ink, kind: .log, disabled: model.busy, showsGlyph: false) {
                     model.showsRemoveConfirm = false

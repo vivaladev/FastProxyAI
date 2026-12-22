@@ -4,16 +4,26 @@ import Foundation
 public struct ProxyInventory: Sendable {
     public private(set) var managed: Set<Harness> = []
     public private(set) var external: Set<Harness> = []
+    private var hints: [Harness: [String]] = [:]
     private var sources: [Harness: [String]] = [:]
 
     public init() {}
 
     public func description(_ target: Harness) -> String {
-        sources[target]?.joined(separator: " · ") ?? "Прокси не настроен"
+        sources[target]?.joined(separator: " · ") ?? "Не настроено FastProxyAI"
+    }
+
+    public func externalDescription(_ target: Harness) -> String? {
+        hints[target]?.joined(separator: ", ")
     }
 
     private mutating func add(_ target: Harness, _ label: String, owned: Bool) {
-        if owned { managed.insert(target) } else { external.insert(target) }
+        guard owned else {
+            external.insert(target)
+            if hints[target]?.contains(label) != true { hints[target, default: []].append(label) }
+            return
+        }
+        managed.insert(target)
         if sources[target]?.contains(label) != true { sources[target, default: []].append(label) }
     }
 
@@ -69,7 +79,7 @@ public struct ProxyInventory: Sendable {
                     defer { try? handle.close() }
                     let bytes = try handle.read(upToCount: 131072) ?? Data()
                     if !bytes.contains(0), let script = String(data: bytes, encoding: .utf8), referencesProxy(script) {
-                        result.add(target, "CLI: ~/" + dir + "/" + name, owned: false)
+                        result.add(target, "скрипт ~/" + dir + "/" + name, owned: false)
                     }
                 }
             }

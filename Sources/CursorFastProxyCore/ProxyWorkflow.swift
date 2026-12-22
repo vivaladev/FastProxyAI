@@ -51,6 +51,17 @@ public struct ProxyWorkflow {
         }
     }
 
+    /// Explicit, separately confirmed reset. Does not change the local daemon or profiles.
+    public func resetServer(_ remote: RemoteWipe) throws {
+        do {
+            try ZshrcSettings.validate(remote.credentials)
+            _ = try remoteBash(step: "vps", credentials: remote.credentials,
+                               sshpass: remote.sshpass, script: remote.script)
+        } catch {
+            throw record(error, fallbackStep: "vps", secrets: remote.credentials.secrets)
+        }
+    }
+
     public func remove() throws {
         try remove(remote: nil)
     }
