@@ -89,7 +89,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func applyProxy(_ targets: Set<Harness>) {
+    var currentTransport: Transport { Transport.configured(paths.clientConfig) }
+
+    func applyProxy(_ targets: Set<Harness>, transport: Transport, rotate: Bool = false) {
         let paths = paths
         let bridge = NyanBridge()
         bridge.model = self
@@ -116,9 +118,9 @@ final class AppModel: ObservableObject {
                 brew: brew,
                 sshpass: root + "/bin/sshpass",
                 script: script,
-                targets: targets
+                targets: targets, transport: transport, rotate: rotate
             )
-            var tips = ["Прокси настроен."]
+            var tips = ["Прокси настроен (\(transport.rawValue))."]
             if targets.contains(.cursor) { tips.append("Закрой Cursor через ⌘Q и открой снова.") }
             if targets.contains(.codex) { tips.append("Открой Codex Desktop или перезапусти команду codex.") }
             if targets.contains(.claude) { tips.append("Открой Claude Desktop или перезапусти команду claude.") }
@@ -229,7 +231,7 @@ final class AppModel: ObservableObject {
             let clientHost = (json?["outbounds"] as? [[String: Any]])?.first?["server"] as? String
             if clientHost == nil { logLine("Конфигурация клиента sing-box не найдена или не читается.") }
             return try NetworkDiagnostics.collect(shell: ProcessShell(), uid: uid, vpsHost: host,
-                                                  targets: targets, clientHost: clientHost, log: logLine)
+                                                  targets: targets, clientHost: clientHost, transport: Transport.configured(config), log: logLine)
         } success: { report in
             self.diagnostics = report
             self.status = "Диагностика готова."

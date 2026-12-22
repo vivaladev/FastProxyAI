@@ -145,12 +145,49 @@ open_firewall() {
 install_singbox
 mkdir -p "$CONF_DIR"
 chmod 700 "$CONF_DIR"
-if [[ ! -f "$KEYS" ]]; then
-  write_keys
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$CONF_DIR/.bootstrap.lock"
+  flock -w 15 9
 fi
-write_config
-write_unit
-open_firewall
+if [[ ${FASTPROXY_ROTATE:-0} == 1 && -f "$KEYS" ]]; then
+  stage=$(mktemp -d "$CONF_DIR/.rotation.XXXXXXXX")
+  replacing=0
+  finish_rotation() {
+    local status=$?
+    if [[ $replacing == 1 ]]; then
+      mv -f "$stage/old.keys" "$KEYS"
+      if [[ -f "$stage/old.json" ]]; then
+        mv -f "$stage/old.json" "$CONFIG"
+        systemctl restart sing-box-cursor || log "Проверь запуск прежней конфигурации"
+      else
+        rm -f "$CONFIG"
+      fi
+    fi
+    rm -rf "$stage"
+    exit "$status"
+  }
+  trap finish_rotation EXIT
+  (
+    trap - EXIT
+    KEYS="$stage/new.keys"
+    CONFIG="$stage/new.json"
+    write_keys
+    write_config
+  )
+  cp -p "$KEYS" "$stage/old.keys"
+  if [[ -f "$CONFIG" ]]; then cp -p "$CONFIG" "$stage/old.json"; fi
+  replacing=1
+  mv -f "$stage/new.keys" "$KEYS"
+  mv -f "$stage/new.json" "$CONFIG"
+  write_unit
+  open_firewall
+  replacing=0
+else
+  if [[ ! -f "$KEYS" ]]; then write_keys; fi
+  write_config
+  write_unit
+  open_firewall
+fi
 
 # shellcheck disable=SC1090
 source "$KEYS"

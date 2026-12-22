@@ -1,8 +1,10 @@
 import Foundation
 
 public enum LaunchAgentPlist {
-    public static func xml(singBoxPath: String, configPath: String) -> String {
-        """
+    public static func xml(singBoxPath: String, configPath: String, sshHelper: String? = nil) -> String {
+        let args = sshHelper.map { [$0, "--ssh-socks"] } ?? [singBoxPath, "run", "-c", configPath]
+        let keepAlive = sshHelper == nil ? "<true/>" : "<dict><key>SuccessfulExit</key><false/></dict>"
+        return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
         <plist version="1.0">
@@ -11,15 +13,12 @@ public enum LaunchAgentPlist {
           <string>\(ProxyCanon.label)</string>
           <key>ProgramArguments</key>
           <array>
-            <string>\(xmlEscape(singBoxPath))</string>
-            <string>run</string>
-            <string>-c</string>
-            <string>\(xmlEscape(configPath))</string>
+            \(args.map { "<string>\(xmlEscape($0))</string>" }.joined(separator: "\n"))
           </array>
           <key>RunAtLoad</key>
           <true/>
           <key>KeepAlive</key>
-          <true/>
+          \(keepAlive)
           <key>ThrottleInterval</key>
           <integer>10</integer>
           <key>StandardOutPath</key>

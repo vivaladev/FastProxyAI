@@ -29,9 +29,16 @@ public struct ProxyWorkflow {
         self.timeZone = timeZone
     }
 
-    public func apply(credentials: ZshrcSettings.Credentials, singBox: String, brew: String?, sshpass: String, script: String, targets: Set<Harness> = [.cursor]) throws {
+    public func apply(credentials: ZshrcSettings.Credentials, singBox: String, brew: String?, sshpass: String, script: String, targets: Set<Harness> = [.cursor],
+                      transport: Transport = .reality, rotate: Bool = false) throws {
         let secrets = credentials.secrets
+        let previousConfig = try TextFiles.read(paths.clientConfig)
+        let previousAgent = try TextFiles.read(paths.launchAgent)
+        var switching = false
         do {
+            guard !rotate || transport == .reality else {
+                throw WorkflowError(step: "выбор", message: "Ротация доступна только для REALITY")
+            }
             guard !targets.isEmpty else { throw WorkflowError(step: "выбор", message: "Выбери приложение") }
             _ = try settingsChanges(targets, rules: Exclusions.load(paths))
             let box = MaterialBox()
@@ -39,14 +46,38 @@ public struct ProxyWorkflow {
                 ("настройки", 6, { try ZshrcSettings.validate(credentials) }),
                 ("sing-box", 8, { try self.ensureTool(name: "sing-box", path: singBox, brew: brew, formula: "sing-box", secrets: secrets) }),
                 ("sshpass", 8, { try self.ensureTool(name: "sshpass", path: sshpass, brew: brew, formula: "hudochenkov/sshpass/sshpass", secrets: secrets) }),
-                ("ssh", 36, { box.material = try self.bootstrap(credentials: credentials, sshpass: sshpass, script: script) }),
-                ("клиент", 8, { try self.writeClient(credentials: credentials, material: box.material) }),
-                ("демон", 14, { try self.installAgent(singBox: singBox) }),
-                ("проверка", 6, { try self.verifyListen(secrets: secrets) }),
+                ("ssh", transport == .ssh ? 0 : 36, {
+                    guard transport == .reality else { return }
+                    let setup = rotate ? "FASTPROXY_ROTATE=1\n" + script : script
+                    box.material = try self.bootstrap(credentials: credentials, sshpass: sshpass, script: setup)
+                }),
+                ("клиент", 8, {
+                    switching = Transport.configured(self.paths.clientConfig) != transport
+                    if transport == .ssh {
+                        try TextFiles.write(self.paths.clientConfig, SingBoxConfig.sshClient(), permissions: 0o600)
+                    } else {
+                        try self.writeClient(credentials: credentials, material: box.material)
+                    }
+                }),
+                ("демон", 14, { try self.installAgent(singBox: singBox, transport: transport) }),
+                ("проверка", transport == .ssh ? 42 : 6, { try self.verifyListen(secrets: secrets, transport: transport) }),
                 ("туннель", 8, { for target in Harness.allCases where targets.contains(target) { try self.verifyTunnel(target, secrets: secrets) } }),
-                ("приложения", 6, { try self.configure(targets) }),
+                ("приложения", 6, { switching = false; try self.configure(targets) }),
             ], progress: onProgress)
         } catch {
+            if switching {
+                do {
+                    try unloadAgent()
+                    if let previousConfig { try TextFiles.write(paths.clientConfig, previousConfig, permissions: 0o600) }
+                    else { try removeClient() }
+                    if let previousAgent {
+                        try TextFiles.write(paths.launchAgent, previousAgent, permissions: 0o644)
+                        try bootstrapAgent()
+                    } else { try removeAgent() }
+                } catch {
+                    throw record(error, fallbackStep: "восстановление", secrets: secrets)
+                }
+            }
             throw record(error, fallbackStep: "прокси", secrets: secrets)
         }
     }
@@ -152,8 +183,10 @@ public struct ProxyWorkflow {
         try TextFiles.write(paths.clientConfig, json, permissions: 0o600)
     }
 
-    func installAgent(singBox: String) throws {
-        let xml = LaunchAgentPlist.xml(singBoxPath: singBox, configPath: paths.clientConfig.path)
+    func installAgent(singBox: String, transport: Transport) throws {
+        let helper = transport == .ssh ? Bundle.main.executableURL?.path : nil
+        if transport == .ssh && helper == nil { throw WorkflowError(step: "демон", message: "Не найден FastProxyAI") }
+        let xml = LaunchAgentPlist.xml(singBoxPath: singBox, configPath: paths.clientConfig.path, sshHelper: helper)
         try log("write \(paths.display(paths.launchAgent))", secrets: [:])
         try TextFiles.write(paths.launchAgent, xml, permissions: 0o644)
         try unloadAgent()
@@ -258,10 +291,11 @@ public struct ProxyWorkflow {
         }
     }
 
-    func verifyListen(secrets: [String: String]) throws {
+    func verifyListen(secrets: [String: String], transport: Transport) throws {
+        let attempts = transport == .ssh ? 40 : 20
         let port = ProxyCanon.listenPort
         var output = ""
-        for attempt in 0..<20 {
+        for attempt in 0..<attempts {
             let result = try run(
                 step: "проверка",
                 executable: "/usr/sbin/lsof",
@@ -273,10 +307,10 @@ public struct ProxyWorkflow {
             )
             output = result.stdout
             if output.contains("127.0.0.1:\(port)") { break }
-            if attempt < 19 { pause(0.5) }
+            if attempt + 1 < attempts { pause(0.5) }
         }
         if !output.contains("127.0.0.1:\(port)") {
-            throw WorkflowError(step: "проверка", message: "порт \(port) не слушает 127.0.0.1")
+            throw WorkflowError(step: "проверка", message: transport == .ssh ? "SSH не запустился. Проверь TCP 22, данные VPS, доступ к Связке ключей и свободен ли порт 18083." : "порт \(port) не слушает 127.0.0.1")
         }
         if output.contains("0.0.0.0:\(port)") || output.contains("*:\(port)") || output.contains("[::]:\(port)") {
             throw WorkflowError(step: "проверка", message: "прокси слушает не только localhost")

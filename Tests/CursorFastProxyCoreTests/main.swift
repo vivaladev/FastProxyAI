@@ -167,9 +167,11 @@ func testApplyThenRemoveOnTemporaryHome() {
     let home = temporaryHome()
     let paths = AppPaths(home: home)
     try? Data("export PATH=/usr/bin\n".utf8).write(to: paths.zshrc)
-    let shell = FakeShell { executable, arguments, environment, _ in
+    var scripts = [String]()
+    let shell = FakeShell { executable, arguments, environment, input in
         if let curl = curlResult(executable) { return curl }
         if executable.contains("sshpass") {
+            scripts.append(String(decoding: input ?? Data(), as: UTF8.self))
             Check.expectEqual(environment["SSHPASS"], "hunter2", "SSHPASS")
             Check.expect(!arguments.joined(separator: " ").contains("hunter2"), "пароль не в argv")
             return ShellResult(status: 0, stdout: "UUID=11111111-1111-4111-8111-111111111111\nPUBLIC_KEY=PUBLICKEY\nSHORT_ID=abcdef1234\n", stderr: "")
@@ -188,6 +190,17 @@ func testApplyThenRemoveOnTemporaryHome() {
         timeZone: zone
     )
     do {
+        try workflow.apply(credentials: sample(), singBox: "/bin/sing-box", brew: nil, sshpass: "/bin/sshpass",
+                           script: "unused", transport: .ssh)
+        let agent = try TextFiles.read(paths.launchAgent) ?? ""
+        let config = try TextFiles.read(paths.clientConfig) ?? ""
+        Check.expect(scripts.isEmpty && agent.contains("--ssh-socks"), "SSH не выполняет установку на сервере")
+        Check.expect(!agent.contains("hunter2") && !config.contains("hunter2"), "пароль не сохранён")
+        Check.expect(Transport.configured(paths.clientConfig) == .ssh && config.contains("18083") && config.contains("18081"), "локальный SOCKS")
+        try workflow.apply(credentials: sample(), singBox: "/bin/sing-box", brew: nil, sshpass: "/bin/sshpass",
+                           script: "rotate", rotate: true)
+        Check.expect(scripts == ["FASTPROXY_ROTATE=1\nrotate"], "явная ротация")
+        Check.expect(Transport.configured(paths.clientConfig) == .reality, "возврат REALITY")
         try workflow.apply(
             credentials: sample(),
             singBox: "/opt/homebrew/bin/sing-box",
@@ -195,6 +208,7 @@ func testApplyThenRemoveOnTemporaryHome() {
             sshpass: "/opt/homebrew/bin/sshpass",
             script: "echo remote"
         )
+        Check.expect(scripts.last == "echo remote", "повторное подключение без ротации")
     } catch {
         Check.expect(false, "apply: \(error)")
         return
@@ -673,6 +687,8 @@ func testDiagnosticLog() {
     var lines = [String]()
     let results = try? NetworkDiagnostics.collect(shell: probe, uid: 501, vpsHost: "203.0.113.10",
         targets: Set(Harness.allCases), clientHost: "203.0.113.11") { lines.append($0) }
+    let ssh = try? NetworkDiagnostics.collect(shell: probe, uid: 501, vpsHost: "203.0.113.10", transport: .ssh)
+    Check.expect(ssh?[2].status == "TCP 22 открыт", "диагностика SSH")
     let text = lines.joined(separator: "\n")
     Check.expect(results?.last?.state == .failed, "частичный отказ не скрыт")
     Check.expect(text.contains("utun4") && text.contains("разные адреса"), "маршрут и конфликт адресов")

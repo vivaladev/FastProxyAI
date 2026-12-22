@@ -12,8 +12,50 @@ public struct RealityPublic: Equatable {
     }
 }
 
+public enum Transport: String, Sendable {
+    case reality = "VLESS + REALITY"
+    case ssh = "SSH SOCKS5"
+
+    public var port: Int { self == .ssh ? 22 : ProxyCanon.serverPort }
+    public static let socksPort = 18083
+
+    public static func configured(_ url: URL) -> Transport {
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let outbound = (json["outbounds"] as? [[String: Any]])?.first,
+              outbound["tag"] as? String == "ssh-socks" else { return .reality }
+        return .ssh
+    }
+}
+
 public enum SingBoxConfig {
     public static func client(server: String, material: RealityPublic) throws -> String {
+        try mixed(outbound: [
+            "type": "vless",
+            "tag": "vps",
+            "server": server,
+            "server_port": ProxyCanon.serverPort,
+            "uuid": material.uuid,
+            "flow": "xtls-rprx-vision",
+            "tls": [
+                "enabled": true,
+                "server_name": ProxyCanon.sni,
+                "utls": ["enabled": true, "fingerprint": "chrome"],
+                "reality": [
+                    "enabled": true,
+                    "public_key": material.publicKey,
+                    "short_id": material.shortId,
+                ],
+            ],
+        ])
+    }
+
+    public static func sshClient() throws -> String {
+        try mixed(outbound: ["type": "socks", "tag": "ssh-socks", "version": "5",
+                             "server": ProxyCanon.listenHost, "server_port": Transport.socksPort])
+    }
+
+    private static func mixed(outbound: [String: Any]) throws -> String {
         let object: [String: Any] = [
             "log": ["level": "warn", "timestamp": true],
             "inbounds": [[
@@ -22,24 +64,7 @@ public enum SingBoxConfig {
                 "listen": ProxyCanon.listenHost,
                 "listen_port": ProxyCanon.listenPort,
             ]],
-            "outbounds": [[
-                "type": "vless",
-                "tag": "vps",
-                "server": server,
-                "server_port": ProxyCanon.serverPort,
-                "uuid": material.uuid,
-                "flow": "xtls-rprx-vision",
-                "tls": [
-                    "enabled": true,
-                    "server_name": ProxyCanon.sni,
-                    "utls": ["enabled": true, "fingerprint": "chrome"],
-                    "reality": [
-                        "enabled": true,
-                        "public_key": material.publicKey,
-                        "short_id": material.shortId,
-                    ],
-                ],
-            ]],
+            "outbounds": [outbound],
         ]
         let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         guard var text = String(data: data, encoding: .utf8) else {

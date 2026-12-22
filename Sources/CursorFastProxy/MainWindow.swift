@@ -10,6 +10,8 @@ struct MainWindow: View {
     @State private var link = ""
     @State private var confirmReset = false
     @State private var removing = Set<Harness>()
+    @State private var transport = Transport.reality
+    @State private var confirmRotation = false
     @State private var choosing = false
     @State private var targets = Set<Harness>()
 
@@ -87,6 +89,12 @@ struct MainWindow: View {
         }
         .sheet(isPresented: $choosing) {
             VStack(alignment: .leading, spacing: 16) {
+                Picker("Туннель", selection: $transport) {
+                    Text(Transport.reality.rawValue).tag(Transport.reality)
+                    Text(Transport.ssh.rawValue).tag(Transport.ssh)
+                }.pickerStyle(.segmented)
+                Text(transport == .ssh ? "Через SSH на порту 22. Сервис REALITY на VPS останется без изменений." : "Через sing-box на порту 8443. При подключении существующие ключи сохраняются.")
+                    .font(PixelTheme.body(11)).fixedSize(horizontal: false, vertical: true)
                 Text("Каким приложениям нужен прокси?").font(PixelTheme.body(16).bold())
                 ForEach(Harness.allCases, id: \.self) { item in
                     Toggle(item.rawValue, isOn: Binding(get: { targets.contains(item) }, set: { on in
@@ -97,7 +105,20 @@ struct MainWindow: View {
                     .font(PixelTheme.body(10)).foregroundStyle(PixelTheme.muted).fixedSize(horizontal: false, vertical: true)
                 PixelActionButton(title: "Подключить", fill: PixelTheme.green, foreground: .black, kind: .proxy, disabled: targets.isEmpty) {
                     choosing = false
-                    model.applyProxy(targets)
+                    model.applyProxy(targets, transport: transport)
+                }
+                if transport == .reality {
+                    Button("Перегенерировать ключи REALITY…") { confirmRotation = true }
+                        .disabled(targets.isEmpty)
+                        .alert("Заменить ключи REALITY на VPS?", isPresented: $confirmRotation) {
+                            Button("Заменить и подключить", role: .destructive) {
+                                choosing = false
+                                model.applyProxy(targets, transport: .reality, rotate: true)
+                            }
+                            Button("Отмена", role: .cancel) {}
+                        } message: {
+                            Text("Старые ключи перестанут работать на всех устройствах, даже если проверка на этом Mac не пройдёт. На других Mac повтори обычное подключение.")
+                        }
                 }
                 Button("Отмена") { choosing = false }.keyboardShortcut(.cancelAction)
             }.padding(26).frame(width: 490).font(PixelTheme.body(13)).background(PixelTheme.paper).preferredColorScheme(.dark)
@@ -109,6 +130,7 @@ struct MainWindow: View {
         VStack(spacing: 12) {
             PixelActionButton(title: "Вжух и прокси", fill: PixelTheme.green, foreground: PixelTheme.ink, kind: .proxy, disabled: model.busy) {
                 targets = model.active
+                transport = model.currentTransport
                 choosing = true
             }
             PixelActionButton(title: "Удалить настройки прокси", fill: PixelTheme.red, foreground: .white, kind: .trash, disabled: model.busy) {
